@@ -11,8 +11,6 @@ import { randomBytes } from "node:crypto";
 import { defaultStatsPath } from "./config.js";
 import {
   dayKeyOf,
-  mergeHeat,
-  rangeStartOf,
   type HeatRange,
   type HeatSource,
   type HeatSummary,
@@ -41,13 +39,15 @@ export type {
 export class LocalStatsStore {
   private queue: Promise<unknown> = Promise.resolve();
   private days: LocalTallyDays = {};
-  private loaded = false;
+  private loading?: Promise<void>;
 
   constructor(private readonly filePath: string = defaultStatsPath()) {}
 
-  private async load(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
+  private load(): Promise<void> {
+    return (this.loading ??= this.loadFromDisk());
+  }
+
+  private async loadFromDisk(): Promise<void> {
     let loaded: LocalTallyDays = {};
     try {
       const raw = await readFile(this.filePath, "utf8");
@@ -109,16 +109,19 @@ export class LocalStatsStore {
   }
 
   async flush(): Promise<void> {
-    if (!this.dirty) return;
-    if (!this.loaded) await this.load();
+    if (this.dirty) await this.load();
+    if (!this.dirty) {
+      await this.queue;
+      return;
+    }
     this.dirty = false;
-    const snapshot = JSON.parse(JSON.stringify(this.days)) as LocalTallyDays;
+    const snapshot = JSON.stringify(this.days);
     const run = async () => {
       try {
         await mkdir(dirname(this.filePath), { recursive: true });
         const tmp = `${this.filePath}.${randomBytes(4).toString("hex")}.tmp`;
         try {
-          await writeFile(tmp, JSON.stringify(snapshot), "utf8");
+          await writeFile(tmp, snapshot, "utf8");
           await rename(tmp, this.filePath);
         } catch (error) {
           await rm(tmp, { force: true }).catch(() => undefined);
@@ -137,15 +140,17 @@ export class LocalStatsStore {
   }
 
   entriesFor(range: HeatRange, now: number = Date.now()): TallyStat[] {
-    const start = rangeStartOf(range, now);
-    const startDay = range === "all" ? "" : dayKeyOf(start);
+    // 本地仅保存日桶：按本地日历向前数，包含今天，避免夏令时偏移。
+    const first = new Date(now);
+    first.setDate(first.getDate() - (range === "7d" ? 6 : 29));
+    const startDay = range === "all" ? "" : dayKeyOf(first.getTime());
+    const today = dayKeyOf(now);
     const byTool = new Map<string, { n: number; last: number; sessions: Set<string> }>();
     for (const [day, table] of Object.entries(this.days)) {
-      if (startDay !== "" && day < startDay) continue;
+      if (startDay && (day < startDay || day > today)) continue;
       for (const [key, stat] of Object.entries(table)) {
         const [name, session] = key.split("\u0000");
         if (name.length === 0) continue;
-        if (stat.last < start) continue;
         const entry = byTool.get(name) ?? { n: 0, last: 0, sessions: new Set<string>() };
         entry.n += stat.n;
         entry.last = Math.max(entry.last, stat.last);
@@ -161,8 +166,7 @@ export class LocalStatsStore {
   }
 
   async summary(range: HeatRange, source: HeatSource = "local"): Promise<HeatSummary> {
-    await this.flush();
-    if (!this.loaded) await this.load();
-    return mergeHeat(range, source, this.entriesFor(range));
+    await this.load();
+    return { range, source, entries: this.entriesFor(range) };
   }
 }

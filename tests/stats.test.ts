@@ -97,6 +97,25 @@ describe("LocalStatsStore", () => {
     expect(again.entries[0]).toMatchObject({ name: "read_file", n: 3, sessions: 2 });
   });
 
+  it("shares initial disk data across concurrent summaries", async () => {
+    const path = join(dir, "stats.json");
+    const writer = new LocalStatsStore(path);
+    writer.record("read_file");
+    await writer.flush();
+    const reader = new LocalStatsStore(path);
+    const summaries = await Promise.all([reader.summary("all"), reader.summary("all")]);
+    expect(summaries.map((s) => s.entries[0]?.n)).toEqual([1, 1]);
+  });
+
+  it.each([7, 30])("counts exactly %i local calendar days", async (days) => {
+    const store = new LocalStatsStore(join(dir, "stats.json"));
+    const now = new Date(2026, 2, 10, 12).getTime();
+    for (const hour of [11, 13]) store.record("x", new Date(2026, 2, 10 - days, hour).getTime());
+    store.record("x", new Date(2026, 2, 11 - days).getTime());
+    await store.flush();
+    expect(store.entriesFor(days === 7 ? "7d" : "30d", now)[0]?.n).toBe(1);
+  });
+
   it("filters entries outside the range", async () => {
     const store = new LocalStatsStore(join(dir, "stats.json"));
     const now = Date.now();
