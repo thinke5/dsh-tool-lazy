@@ -48,6 +48,8 @@ interface AgentState {
   opened: Set<string>;
   guard?: () => void;
   restriction?: () => void;
+  /** Sorted hidden names the current restriction was built from; skips redundant rewrites. */
+  restrictionKey?: string;
   callScanSeq: number;
   pendingCalls: Map<string, string>;
   openedScanSeq: number;
@@ -71,6 +73,8 @@ export class ToolLazyRuntime {
   private started = false;
   private knownTools = new Set<string>();
   private observedSchemas = new Map<string, Map<string, { name: string; description?: string }>>();
+  private refreshing = false;
+  private refreshScheduled = false;
 
   constructor(private readonly options: RuntimeOptions) {}
 
@@ -154,7 +158,17 @@ export class ToolLazyRuntime {
 
   /** Update hidden sets for every live agent after a config or tool change. */
   refresh(): void {
-    for (const state of this.states.values()) this.syncState(state);
+    this.refreshScheduled = true;
+    if (this.refreshing) return;
+    this.refreshing = true;
+    try {
+      while (this.refreshScheduled) {
+        this.refreshScheduled = false;
+        for (const state of Array.from(this.states.values())) this.syncState(state);
+      }
+    } finally {
+      this.refreshing = false;
+    }
   }
 
   private isProbeScope(scope: unknown): boolean {
@@ -256,7 +270,12 @@ export class ToolLazyRuntime {
   private applyRestriction(state: AgentState, hidden: ReadonlySet<string>): void {
     const scoped = state.agent.ctx?.get?.("tools") as ToolRuntimeLike | undefined;
     if (scoped === undefined || typeof scoped.restrict !== "function") return;
-    const deny = [...hidden].filter((name) => !PROTECTED_TOOLS.includes(name));
+    const deny = [...hidden].filter((name) => !PROTECTED_TOOLS.includes(name)).sort();
+    const key = deny.join("\n");
+    // restrict() and its disposer emit tools/change synchronously, which calls
+    // refresh() again. Only rewrite the restriction when the mask really changed.
+    if (state.restrictionKey === key) return;
+    state.restrictionKey = key;
     state.restriction?.();
     state.restriction = undefined;
     if (deny.length === 0) return;
@@ -264,6 +283,7 @@ export class ToolLazyRuntime {
       state.restriction = scoped.restrict({ deny });
     } catch {
       // Some names are own-scope or not inherited; the compat filter and guard still apply.
+      state.restrictionKey = undefined;
     }
   }
 

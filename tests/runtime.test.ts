@@ -195,6 +195,52 @@ describe("ToolLazyRuntime", () => {
     expect([...hidden].sort()).toEqual(["delete_file", "legacy_tool", "read_file", "write_file"]);
   });
 
+  it("does not recurse when restrict() emits tools/change synchronously", () => {
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, {});
+    let restrictCalls = 0;
+    let disposedCalls = 0;
+    const active = new Set<string>();
+    (tools as ToolRuntimeLike).restrict = (filter) => {
+      restrictCalls += 1;
+      const names = filter.deny ?? [];
+      for (const name of names) active.add(name);
+      state.emit("tools/change");
+      return () => {
+        disposedCalls += 1;
+        for (const name of names) active.delete(name);
+        state.emit("tools/change");
+      };
+    };
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("s-loop");
+    agent.ctx = { get: (name: string) => (name === "tools" ? tools : undefined) };
+    expect(() => state.emit("agent/created", agent)).not.toThrow();
+    expect(restrictCalls).toBe(1);
+    expect(disposedCalls).toBe(0);
+    expect([...active].sort()).toEqual(["delete_file", "legacy_tool", "read_file", "write_file"]);
+
+    // A redundant change event must not rebuild an identical restriction.
+    state.emit("tools/change");
+    expect(restrictCalls).toBe(1);
+    expect(disposedCalls).toBe(0);
+
+    // A real policy change replaces the mask exactly once.
+    const legacy = state.config.schemes[0].groups.find((group) => group.id === "g-off");
+    legacy!.loading = "always";
+    runtime.refresh();
+    expect(disposedCalls).toBe(1);
+    expect(restrictCalls).toBe(2);
+    expect(active.has("legacy_tool")).toBe(false);
+    expect(runtime.hiddenForAgent(agent).has("legacy_tool")).toBe(false);
+  });
+
   it("opens an on-demand group and exposes its tools", () => {
     const tools = makeFakeTools();
     const { ctx, state } = makeContext(config(), tools, {});
