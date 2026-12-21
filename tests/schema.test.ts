@@ -99,6 +99,29 @@ describe("normalizeConfig", () => {
     });
     expect(config.schemes[0].groups[0].loading).toBe("ondemand");
   });
+
+  it("normalizes explicit promptSections and keeps omission distinct from an empty list", () => {
+    const config = normalizeConfig({
+      schemes: [
+        {
+          title: "S",
+          groups: [
+            {
+              title: "G",
+              toolNames: ["a"],
+              promptSections: [" computer-use:dsh-cua ", "x", "x", ""],
+            },
+            { title: "H", toolNames: ["cua_run_code"] },
+            { title: "I", toolNames: ["cua_run_code"], promptSections: [] },
+          ],
+        },
+      ],
+    });
+    const [explicit, omitted, empty] = config.schemes[0].groups;
+    expect(explicit.promptSections).toEqual(["computer-use:dsh-cua", "x"]);
+    expect(omitted.promptSections).toBeUndefined();
+    expect(empty.promptSections).toEqual([]);
+  });
 });
 
 describe("validateConfig", () => {

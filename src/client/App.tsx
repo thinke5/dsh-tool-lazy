@@ -1011,6 +1011,25 @@ export function App() {
                 mark(updateGroup(draft, scheme.id, group.id, { description: event.target.value }));
               }}
             />
+            <input
+              className="tl_input tl_group_desc tl_group_sections"
+              data-group-sections={group.id}
+              value={(group.promptSections ?? []).join(", ")}
+              placeholder={tr("groupPromptSectionsPlaceholder")}
+              aria-label={tr("groupPromptSectionsLabel")}
+              aria-describedby={rowKeyBase + "sections-hint"}
+              onChange={(event) => {
+                const raw = event.target.value;
+                const next = raw
+                  .split(",")
+                  .map((name) => name.trim())
+                  .filter((name, index, all) => name.length > 0 && all.indexOf(name) === index);
+                mark(updateGroup(draft, scheme.id, group.id, { promptSections: next }));
+              }}
+            />
+            <div className="tl_hint" id={rowKeyBase + "sections-hint"}>
+              {tr("groupPromptSectionsHint")}
+            </div>
             {groupAi?.schemeId === scheme.id &&
             groupAi.groupId === group.id &&
             groupAi.error !== undefined ? (

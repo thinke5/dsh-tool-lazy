@@ -166,6 +166,17 @@ describe("client draft model", () => {
     expect(removeGroup(removed, "missing", "g2")).toEqual(removed);
   });
 
+  it("edits explicit prompt sections and preserves an explicit empty list", () => {
+    const base = configOf();
+    const mapped = updateGroup(base, "s1", "g1", {
+      promptSections: ["computer-use:dsh-cua"],
+    });
+    expect(mapped.schemes[0].groups[0].promptSections).toEqual(["computer-use:dsh-cua"]);
+    const cleared = updateGroup(mapped, "s1", "g1", { promptSections: [] });
+    expect(cleared.schemes[0].groups[0].promptSections).toEqual([]);
+    expect(base.schemes[0].groups[0].promptSections).toBeUndefined();
+  });
+
   it("adds a uniquely titled group and reorders groups", () => {
     const base = configOf();
     const added = addGroup(base, "s2", "Read");

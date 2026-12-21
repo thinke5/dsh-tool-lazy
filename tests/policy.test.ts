@@ -6,6 +6,7 @@ import {
   findOnDemandGroup,
   groupForTool,
   hiddenReason,
+  hiddenPromptSections,
   hiddenToolNames,
   onDemandGroups,
   resolvePolicy,
@@ -133,5 +134,60 @@ describe("hiddenReason", () => {
     ]);
     expect([...hidden].sort()).toEqual(["legacy_tool"]);
     expect([...disabledToolNames(policy)].sort()).toEqual(["delete_file", "legacy_tool"]);
+  });
+});
+
+describe("hiddenPromptSections", () => {
+  function mappedConfig(): ToolLazyConfig {
+    return {
+      version: 1,
+      schemes: [
+        {
+          id: "s1",
+          title: "Default",
+          groups: [
+            {
+              id: "g-cua",
+              title: "CUA",
+              loading: "ondemand",
+              toolNames: ["cua_run_code"],
+            },
+            { id: "g-always", title: "Always", loading: "always", toolNames: ["shell"] },
+            {
+              id: "g-custom",
+              title: "Custom",
+              loading: "off",
+              toolNames: ["x"],
+              promptSections: ["custom:section"],
+            },
+          ],
+        },
+      ],
+      presets: { standard: { schemeId: "s1" } },
+      settings: {},
+    };
+  }
+
+  it("applies the built-in cua mapping while the group is hidden", () => {
+    const policy = resolvePolicy(mappedConfig(), "standard");
+    expect([...hiddenPromptSections(policy, new Set())]).toEqual([
+      "computer-use:dsh-cua",
+      "custom:section",
+    ]);
+    expect([...hiddenPromptSections(policy, new Set(["g-cua"]))]).toEqual(["custom:section"]);
+  });
+
+  it("lets an explicit empty list opt out of the default mapping", () => {
+    const config = mappedConfig();
+    config.schemes[0].groups[0].promptSections = [];
+    const policy = resolvePolicy(config, "standard");
+    expect([...hiddenPromptSections(policy, new Set())]).toEqual(["custom:section"]);
+  });
+
+  it("keeps a section while any visible group claims it", () => {
+    const config = mappedConfig();
+    config.schemes[0].groups[1].promptSections = ["computer-use:dsh-cua"];
+    const policy = resolvePolicy(config, "standard");
+    expect([...hiddenPromptSections(policy, new Set())]).toEqual(["custom:section"]);
   });
 });

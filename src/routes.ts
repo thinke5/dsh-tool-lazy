@@ -20,7 +20,7 @@ import type { LocalStatsStore } from "./stats.js";
 import { schemaSnapshot } from "./snapshot.js";
 import { validateConfig, type ToolLazyConfig } from "./schema.js";
 import type { AgentPresetsLike, ToolRuntimeLike } from "./dsh.js";
-import { presetListOfAsync, toolSchemasOf } from "./dsh.js";
+import { presetListOfAsync, toolNameUniverseOf, toolSchemasOf } from "./dsh.js";
 import type { ToolLazyRuntime } from "./runtime.js";
 
 export const API_PREFIX = "/api/tool-lazy";
@@ -120,6 +120,7 @@ async function presetToolSchemas(
   presets: AgentPresetsLike | undefined,
   tools: ToolRuntimeLike | undefined,
   presetId: string,
+  names?: Set<string>,
 ): Promise<ToolInfo[]> {
   if (presets === undefined || typeof presets.acquireScope !== "function") return [];
   let lease: unknown;
@@ -131,6 +132,9 @@ async function presetToolSchemas(
   try {
     const key =
       lease !== null && typeof lease === "object" ? (lease as { key?: unknown }).key : undefined;
+    if (names !== undefined) {
+      for (const name of toolNameUniverseOf(tools, key)) names.add(name);
+    }
     return toolSchemasOf(tools, key).map((schema) => ({
       name: schema.name,
       ...(schema.description === undefined ? {} : { description: schema.description }),
@@ -158,8 +162,14 @@ async function handleSnapshot(deps: RouteDeps): Promise<Response> {
   const toolCatalog: Record<string, ToolInfo[]> = {};
   const tools = deps.tools();
   const presetsService = deps.presets();
+  const knownToolNames = new Set<string>(toolNameUniverseOf(tools, undefined));
   for (const presetId of observablePresets) {
-    let schemas: ToolInfo[] = await presetToolSchemas(presetsService, tools, presetId);
+    let schemas: ToolInfo[] = await presetToolSchemas(
+      presetsService,
+      tools,
+      presetId,
+      knownToolNames,
+    );
     for (const agentDiag of deps.runtime.diagnostics()) {
       if (agentDiag.presetId === presetId) {
         for (const hidden of agentDiag.hidden) {
@@ -176,10 +186,10 @@ async function handleSnapshot(deps: RouteDeps): Promise<Response> {
     name: schema.name,
     ...(schema.description === undefined ? {} : { description: schema.description }),
   }));
-  const knownToolNames = new Set<string>([
-    ...globalTools.map((item) => item.name),
-    ...Object.values(toolCatalog).flatMap((items) => items.map((item) => item.name)),
-  ]);
+  for (const item of globalTools) knownToolNames.add(item.name);
+  for (const items of Object.values(toolCatalog)) {
+    for (const item of items) knownToolNames.add(item.name);
+  }
   for (const name of deps.runtime.knownToolNames()) knownToolNames.add(name);
   const defaultModel = deps.ctx.get("agentDefaultModel") as DefaultModelLike | undefined;
   const currentSelection = defaultModel?.currentSelection();
@@ -212,11 +222,14 @@ async function handleSnapshot(deps: RouteDeps): Promise<Response> {
 async function collectKnownToolNames(deps: RouteDeps): Promise<Set<string>> {
   const known = new Set<string>(deps.runtime.knownToolNames());
   const tools = deps.tools();
+  for (const name of toolNameUniverseOf(tools, undefined)) known.add(name);
   for (const schema of toolSchemasOf(tools, undefined)) known.add(schema.name);
   const presets = await presetListOfAsync(deps.presets());
   const service = deps.presets();
   for (const preset of presets) {
-    for (const schema of await presetToolSchemas(service, tools, preset.id)) known.add(schema.name);
+    for (const schema of await presetToolSchemas(service, tools, preset.id, known)) {
+      known.add(schema.name);
+    }
   }
   return known;
 }

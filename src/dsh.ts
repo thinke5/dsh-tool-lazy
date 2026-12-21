@@ -155,6 +155,34 @@ export function toolSchemasOf(
   return [];
 }
 
+/**
+ * Read the Host's pre-restriction tool-name universe for a scope.
+ *
+ * `ToolsService.names(scope).known` includes tools that are deliberately
+ * absent from the current model view, for example `exit_plan_mode`, which the
+ * plan-mode plugin only adds to an Agent after it enters plan mode. The method
+ * is private in the Host typings, so probe it as an optional capability and
+ * degrade to an empty list when the Host does not expose it.
+ */
+export function toolNameUniverseOf(tools: ToolRuntimeLike | undefined, scope?: unknown): string[] {
+  if (tools === undefined) return [];
+  const read: unknown = Reflect.get(tools, "names");
+  if (typeof read !== "function") return [];
+  try {
+    const value: unknown = read.call(tools, scope);
+    const record = plainRecord(value);
+    const names = record === undefined ? value : (record.known ?? record.restrictable);
+    if (names === null || typeof names !== "object") return [];
+    const out: string[] = [];
+    for (const entry of names as Iterable<unknown>) {
+      if (typeof entry === "string" && entry.length > 0) out.push(entry);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export function presetListOf(presets: AgentPresetsLike | undefined): PresetDescriptorLike[] {
   if (presets === undefined) return [];
   if (typeof presets.list === "function") {

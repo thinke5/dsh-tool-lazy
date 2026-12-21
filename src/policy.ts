@@ -5,7 +5,13 @@
  * (always / ondemand / off); individual tools are disabled inside their group.
  * Tools that are not in any group stay resident.
  */
-import type { PresetBinding, ToolGroup, ToolLazyConfig, ToolScheme } from "./schema.js";
+import {
+  defaultPromptSectionsFor,
+  type PresetBinding,
+  type ToolGroup,
+  type ToolLazyConfig,
+  type ToolScheme,
+} from "./schema.js";
 
 /** Tools the plugin itself relies on and must never disable. */
 export const PROTECTED_TOOLS: readonly string[] = ["run_code", "tool_list"];
@@ -17,6 +23,8 @@ export interface EffectiveGroup {
   loading: "always" | "ondemand" | "off";
   toolNames: string[];
   disabledTools: string[];
+  /** Effective system-prompt sections hidden with this group (explicit or default). */
+  promptSections: string[];
 }
 
 export interface EffectivePolicy {
@@ -49,7 +57,35 @@ function normalizeGroup(group: ToolGroup): EffectiveGroup {
     loading: group.loading,
     toolNames: [...group.toolNames],
     disabledTools: [...(group.disabledTools ?? [])],
+    promptSections: [...(group.promptSections ?? defaultPromptSectionsFor(group.toolNames))],
   };
+}
+
+/**
+ * System-prompt section names that must be hidden for a policy's current group
+ * state: every visible group keeps its sections, hidden groups do not. A
+ * section listed by any hidden group is suppressed unless another visible
+ * group also lists it (visible wins).
+ */
+export function hiddenPromptSections(
+  policy: EffectivePolicy,
+  openedGroupIds: ReadonlySet<string>,
+): Set<string> {
+  const hidden = new Set<string>();
+  const visible = new Set<string>();
+  for (const group of policy.groups) {
+    const usable = group.toolNames.filter((name) => !group.disabledTools.includes(name));
+    const shown =
+      usable.length > 0 &&
+      (group.loading === "always" ||
+        (group.loading === "ondemand" && openedGroupIds.has(group.id)));
+    for (const section of group.promptSections) {
+      if (shown) visible.add(section);
+      else hidden.add(section);
+    }
+  }
+  for (const section of visible) hidden.delete(section);
+  return hidden;
 }
 
 export function bindingFor(config: ToolLazyConfig, presetId: string): PresetBinding {
@@ -198,6 +234,7 @@ export function policySummary(policy: EffectivePolicy) {
       loading: group.loading,
       toolNames: [...group.toolNames],
       disabledTools: [...group.disabledTools],
+      promptSections: [...group.promptSections],
     })),
   };
 }

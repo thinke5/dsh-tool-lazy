@@ -379,6 +379,54 @@ describe("ToolLazyRuntime", () => {
     expect(runtime.openedForAgent(agent).size).toBeLessThanOrEqual(1);
   });
 
+  it("retires a mapped prompt section while its group is hidden", async () => {
+    const tools = makeFakeTools();
+    const base = config();
+    base.schemes[0].groups.push({
+      id: "g-cua",
+      title: "CUA",
+      loading: "ondemand",
+      toolNames: ["cua_run_code"],
+    });
+    const { ctx, state } = makeContext(base, tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("s-cua");
+    state.emit("agent/created", agent);
+    const assembly = {
+      sections: [
+        { name: "computer-use:dsh-cua", order: 5, text: "Use cua.", retire: false },
+        { name: "other", order: 6, text: "Keep me.", retire: false },
+      ],
+    };
+    const run = async (context: unknown) => {
+      const listener = state.listeners.get("system-prompt/assemble")?.[0];
+      expect(listener).toBeDefined();
+      const result = await (listener as (...args: unknown[]) => unknown)(
+        assembly,
+        context,
+        async () => assembly,
+      );
+      return result as { sections: Array<Record<string, unknown>> };
+    };
+    const hidden = await run({ agent });
+    expect(hidden.sections[0].retire).toBe(true);
+    expect(hidden.sections[0].text).toContain("no longer apply");
+    expect(hidden.sections[1].retire).toBe(false);
+
+    runtime.openGroup(agent, "CUA");
+    const shown = await run({ agent });
+    expect(shown.sections[0].retire).toBe(false);
+
+    const unrelated = await run({ agent: makeAgent("ghost") });
+    expect(unrelated.sections[0].retire).toBe(false);
+  });
+
   it("exempts probe sessions from filtering", () => {
     const tools = makeFakeTools();
     const { ctx, state } = makeContext(config(), tools, {});
@@ -422,6 +470,63 @@ describe("catalog helpers", () => {
 });
 
 describe("routes", () => {
+  it("accepts progressively disclosed tools from the Host name universe", async () => {
+    const tools = makeFakeTools();
+    (tools as unknown as Record<string, unknown>).names = (_scope?: unknown) => ({
+      known: new Set(["read_file", "exit_plan_mode", "ghost"]),
+    });
+    const store = new ConfigStore(join(dir, "config.json"));
+    const { ctx } = makeContext(config(), tools, {});
+    const handlers = new Map<string, (request: Request) => Promise<Response>>();
+    const connection = {
+      fetch: {
+        register(route: { path: string; fetch: (request: Request) => Promise<Response> }) {
+          handlers.set(route.path, route.fetch);
+          return () => handlers.delete(route.path);
+        },
+      },
+    };
+    const ctx2: ContextLike = {
+      ...ctx,
+      get(name: string) {
+        return name === "connection" ? connection : ctx.get(name);
+      },
+    };
+    const runtime = new ToolLazyRuntime({
+      ctx: ctx2,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => config(),
+    });
+    const dispose = registerRoutes({
+      ctx: ctx2,
+      store,
+      tools: () => tools,
+      presets: () => ({ composedPreset: () => "standard" }),
+      runtime,
+    });
+
+    const snapshot = await handlers.get("/api/tool-lazy/snapshot")?.(
+      new Request("http://x/api/tool-lazy/snapshot"),
+    );
+    const snapshotBody = (await snapshot?.json()) as { knownTools: string[] };
+    expect(snapshotBody.knownTools).toContain("exit_plan_mode");
+    expect(snapshotBody.knownTools).toContain("read_file");
+    expect(snapshotBody.knownTools).toContain("ghost");
+
+    const withPlanTool = config();
+    withPlanTool.schemes[0]!.groups[0]!.toolNames.push("exit_plan_mode");
+    const saved = await handlers.get("/api/tool-lazy/save")?.(
+      new Request("http://x/api/tool-lazy/save", {
+        method: "POST",
+        body: JSON.stringify({ revision: 0, config: withPlanTool }),
+      }),
+    );
+    expect(saved?.status).toBe(200);
+
+    dispose();
+  });
+
   it("serves snapshot, save, heat and suggest endpoints", async () => {
     const tools = makeFakeTools();
     const store = new ConfigStore(join(dir, "config.json"));

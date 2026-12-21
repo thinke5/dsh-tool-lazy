@@ -23,7 +23,8 @@
           "description": "必填分组描述",
           "loading": "always | ondemand | off",
           "toolNames": ["tool_a", "tool_b"],
-          "disabledTools": ["tool_b"]
+          "disabledTools": ["tool_b"],
+          "promptSections": ["computer-use:dsh-cua"]
         }
       ]
     }
@@ -40,6 +41,7 @@
 
 - `PresetBinding` 只有 `schemeId?`（可为 null/省略表示不绑定）；**没有** `disabledTools`。
 - `ToolGroup.disabledTools` 可省略；只能包含 `toolNames` 中存在的工具。
+- `ToolGroup.promptSections` 可省略：该分组不可见时一并撤回的系统提示段名。省略时按分组内工具名套用内置默认映射（`DEFAULT_PROMPT_SECTIONS`，当前为 `cua_run_code`/`cua` → `computer-use:dsh-cua`）；显式 `[]` 表示不撤回任何段落。
 - `settings.generation` 用于 AI 整理的模型覆盖，未配置时用 Host默认模型。
 - `settings.keepAfterCompaction`：压缩后保留最近使用的已打开组数量；省略时全部保留。
 - 标题最长 80、描述最长 500、工具名最长 200；超长会被归一化截断。
@@ -65,7 +67,7 @@ Host 与客户端 `validateDraft` 保持同一规则（客户端路径格式略�
 - 组内禁用的工具不属于该分组；
 - 预设绑定的方案不存在。
 
-已知工具来自全局工具目录、各预设工具目录（`presets.acquireScope` 租约 + `tools.schemas`）以及运行时观察到的工具；无法取得已知工具集时跳过未知工具检查。
+已知工具来自全局工具目录、各预设工具目录（`presets.acquireScope` 租约 + `tools.schemas`）、宿主在限制前的工具全集（`tools.names(scope)` 的 `known` / `restrictable`，包含 `exit_plan_mode` 这类按需披露的工具）以及运行时观察到的工具；无法取得已知工具集时跳过未知工具检查。宿主未提供该探测能力时自动退化，不影响原有来源。
 
 ## 错误码（保存）
 

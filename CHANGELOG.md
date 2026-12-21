@@ -10,6 +10,7 @@
 
 ### 新增
 
+- 分组可声明 `promptSections`（系统提示段映射）：分组因 `off`、组内全禁用或未打开的 `ondemand` 而不生效时，`system-prompt/assemble` 会把这些段标记为退休，使随工具单独注册的提示段（如 `computer-use:dsh-cua`）也随工具一起退出上下文；省略时按工具名套用内置默认映射（`cua_run_code`/`cua` → `computer-use:dsh-cua`），显式 `[]` 表示不撤回。
 - 设置页分组描述必填：Host `validateConfig` 与客户端 `validateDraft` 同时拒绝空描述，旧配置需补描述后保存。
 - `schemeStats` 统计每个方案的生效/已分组/常驻/按需/未分组/关闭/组内禁用工具数，用于方案卡片摘要与编辑弹窗统计。
 

@@ -179,7 +179,7 @@ export function updateGroup(
   draft: ToolLazyConfig,
   schemeId: string,
   groupId: string,
-  patch: Partial<Pick<ToolGroup, "title" | "description" | "loading">>,
+  patch: Partial<Pick<ToolGroup, "title" | "description" | "loading" | "promptSections">>,
 ): ToolLazyConfig {
   const next = cloneConfig(draft);
   const scheme = next.schemes.find((item) => item.id === schemeId);
@@ -190,6 +190,10 @@ export function updateGroup(
   if (patch.description !== undefined) {
     if (patch.description.trim().length === 0) delete group.description;
     else group.description = patch.description;
+  }
+  if (patch.promptSections !== undefined) {
+    if (patch.promptSections.length === 0) group.promptSections = [];
+    else group.promptSections = patch.promptSections;
   }
   return next;
 }

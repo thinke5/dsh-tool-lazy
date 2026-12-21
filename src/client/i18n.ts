@@ -112,6 +112,10 @@ export const zh = {
   groupNamePlaceholder: "未命名分组",
   groupDescriptionLabel: "分组描述",
   groupDescriptionPlaceholder: "分组描述（必填）",
+  groupPromptSectionsLabel: "隐藏时一并撤回的系统提示段",
+  groupPromptSectionsPlaceholder: "留空使用默认值；例如 computer-use:dsh-cua",
+  groupPromptSectionsHint:
+    "逗号分隔的系统提示段名（如 computer-use:dsh-cua）。分组隐藏时这些段落会随工具一起撤回；留空按工具名自动套用内置默认映射。",
   groupDescRequired: "分组描述不能为空",
   groupCollapse: "折叠分组 {title}",
   groupExpand: "展开分组 {title}",
@@ -291,6 +295,10 @@ export const en: Record<keyof typeof zh, string> = {
   groupNamePlaceholder: "Untitled group",
   groupDescriptionLabel: "Group description",
   groupDescriptionPlaceholder: "Group description (required)",
+  groupPromptSectionsLabel: "Prompt sections retired with this group",
+  groupPromptSectionsPlaceholder: "Empty uses defaults; e.g. computer-use:dsh-cua",
+  groupPromptSectionsHint:
+    "Comma-separated system-prompt section names (e.g. computer-use:dsh-cua). They are retired with the tool when this group is hidden; leave empty to use the built-in defaults for its tools.",
   groupDescRequired: "Group description is required",
   groupCollapse: "Collapse group {title}",
   groupExpand: "Expand group {title}",

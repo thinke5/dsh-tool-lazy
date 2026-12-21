@@ -15,6 +15,7 @@ import {
   hiddenReason,
   hiddenToolNames,
   onDemandGroups,
+  hiddenPromptSections,
   protectFromConfig,
   resolvePolicy,
   type EffectivePolicy,
@@ -27,6 +28,7 @@ import {
 } from "./catalog.js";
 import {
   presetIdOfAgent,
+  toolNameUniverseOf,
   type AgentLike,
   type AgentPresetsLike,
   type ContextLike,
@@ -124,6 +126,13 @@ export class ToolLazyRuntime {
         on("agent/pre-step", (payload: unknown, next: unknown) => {
           if (typeof next !== "function") return payload;
           return this.onPreStep(payload, next as () => Promise<unknown>);
+        }),
+      );
+      this.disposers.push(
+        on("system-prompt/assemble", (...args: unknown[]) => {
+          const next = args[2];
+          if (typeof next !== "function") return args[0];
+          return this.onSystemPromptAssemble(args[0], args[1], next as () => Promise<unknown>);
         }),
       );
     }
@@ -250,6 +259,9 @@ export class ToolLazyRuntime {
     const tools = this.options.tools();
     if (tools !== undefined) {
       for (const definition of readRawDefinitions(tools, agent)) known.add(definition.name);
+      // Include progressively disclosed tools (for example exit_plan_mode) so
+      // grouping/off policies also govern them before their first appearance.
+      for (const name of toolNameUniverseOf(tools, agent)) known.add(name);
     }
     for (const name of this.knownTools) known.add(name);
     return known;
@@ -469,6 +481,50 @@ export class ToolLazyRuntime {
     const entries = catalogEntriesFromGroups(groups);
     const history = catalogHistory(agent.session);
     return applyCatalogDecision(decision, entries, history);
+  }
+
+  /**
+   * Retire system-prompt sections mapped to hidden groups after the Host has
+   * assembled the presentation. Tool restriction hides the tool schema but
+   * not standalone prompt sections registered by the same plugin, so the
+   * group's declared sections are withdrawn here (a retire marker requests
+   * the Host's own retirement notice; it never drops a section silently).
+   */
+  async onSystemPromptAssemble(
+    assembly: unknown,
+    context: unknown,
+    next: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const result = await next();
+    const record = asRecord(result);
+    if (record === undefined || !Array.isArray(record.sections)) return result;
+    const scope = asRecord(context);
+    let state: AgentState | undefined;
+    const agent = scope?.agent;
+    if (agent !== null && typeof agent === "object") state = this.states.get(agent as AgentLike);
+    if (state === undefined) {
+      const session = asRecord(scope?.session);
+      const sessionId = typeof session?.id === "string" ? session.id : undefined;
+      if (sessionId !== undefined) state = this.stateBySession.get(sessionId);
+    }
+    if (state === undefined) return result;
+    const policy = this.policyFor(this.presetIdFor(state.agent));
+    const hidden = hiddenPromptSections(policy, state.opened);
+    if (hidden.size === 0) return result;
+    let changed = false;
+    const sections = record.sections.map((section) => {
+      const entry = asRecord(section);
+      if (entry === undefined || typeof entry.name !== "string") return section;
+      if (!hidden.has(entry.name) || entry.retire === true) return section;
+      changed = true;
+      return {
+        ...entry,
+        retire: true,
+        interpolate: false,
+        text: `The earlier instructions from ${entry.name} no longer apply.`,
+      };
+    });
+    return changed ? { ...record, sections } : result;
   }
 
   hiddenForAgent(agent: AgentLike): ReadonlySet<string> {

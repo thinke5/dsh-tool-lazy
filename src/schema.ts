@@ -15,6 +15,12 @@ export interface ToolGroup {
   loading: GroupLoading;
   toolNames: string[];
   disabledTools?: string[];
+  /**
+   * System-prompt section names hidden together with this group while the
+   * group is not visible. Omitted means the built-in defaults for its tools;
+   * an explicit empty list opts out of those defaults.
+   */
+  promptSections?: string[];
 }
 
 export interface ToolScheme {
@@ -58,6 +64,34 @@ export const MAX_GROUP_TITLE = 80;
 export const MAX_SCHEME_TITLE = 80;
 export const MAX_DESCRIPTION = 500;
 export const MAX_TOOL_NAME = 200;
+export const MAX_PROMPT_SECTION_NAME = 200;
+
+/**
+ * Built-in prompt-section defaults keyed by the tools a group contains.
+ * A group that ships a tool whose plugin also registers a standalone system
+ * prompt section needs that section in its mapping, because tool hiding does
+ * not remove separately registered prompt sections. Extend this table when a
+ * new tool+section pair should be lazy by default.
+ */
+export const DEFAULT_PROMPT_SECTIONS: ReadonlyArray<{
+  tools: readonly string[];
+  sections: readonly string[];
+}> = [{ tools: ["cua_run_code", "cua"], sections: ["computer-use:dsh-cua"] }];
+
+/** Built-in prompt sections for a group's tools, in declaration order. */
+export function defaultPromptSectionsFor(toolNames: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of DEFAULT_PROMPT_SECTIONS) {
+    if (!entry.tools.some((name) => toolNames.includes(name))) continue;
+    for (const section of entry.sections) {
+      if (seen.has(section)) continue;
+      seen.add(section);
+      out.push(section);
+    }
+  }
+  return out;
+}
 
 export function emptyConfig(): ToolLazyConfig {
   return { version: CONFIG_VERSION, schemes: [], presets: {}, settings: {} };
@@ -129,6 +163,9 @@ function normalizeGroups(value: unknown): ToolGroup[] {
         : "ondemand";
     const description = trimmed(record.description, MAX_DESCRIPTION);
     const disabledTools = uniqueStrings(record.disabledTools, MAX_TOOL_NAME);
+    const promptSections = Array.isArray(record.promptSections)
+      ? uniqueStrings(record.promptSections, MAX_PROMPT_SECTION_NAME)
+      : undefined;
     groups.push({
       id,
       title,
@@ -136,6 +173,7 @@ function normalizeGroups(value: unknown): ToolGroup[] {
       loading,
       toolNames: uniqueStrings(record.toolNames, MAX_TOOL_NAME),
       ...(disabledTools.length > 0 ? { disabledTools } : {}),
+      ...(promptSections === undefined ? {} : { promptSections }),
     });
   }
   return groups;

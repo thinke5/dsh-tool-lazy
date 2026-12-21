@@ -5,7 +5,12 @@
  * tool_list discovery tool and mounts the settings HTTP API.
  */
 import { ConfigStore } from "./config.js";
-import type { AgentPresetsLike, ContextLike, ToolRuntimeLike } from "./dsh.js";
+import {
+  toolNameUniverseOf,
+  type AgentPresetsLike,
+  type ContextLike,
+  type ToolRuntimeLike,
+} from "./dsh.js";
 import { ToolLazyRuntime } from "./runtime.js";
 import { registerRoutes, API_PREFIX } from "./routes.js";
 import { LocalStatsStore } from "./stats.js";
@@ -59,6 +64,13 @@ export function apply(ctx: unknown): void {
         // Record the current tool roster for validation and observed catalogs.
         const seen = collectGlobalTools(tools);
         runtime.observeSchemas("__global__", seen);
+        const names = toolNameUniverseOf(tools, undefined);
+        if (names.length > 0) {
+          runtime.observeSchemas(
+            "__global__",
+            names.map((name) => ({ name })),
+          );
+        }
       }
     };
     void run().catch((error: unknown) => {

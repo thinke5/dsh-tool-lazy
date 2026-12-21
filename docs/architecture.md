@@ -30,13 +30,14 @@
 
 ## 运行时（runtime.ts）
 
-`ToolLazyRuntime.start()` 监听 `agent/created`、`agent/disposed`、`tools/change`、`session/event`、`agent/pre-step`，并安装 tools 兼容层。
+`ToolLazyRuntime.start()` 监听 `agent/created`、`agent/disposed`、`tools/change`、`session/event`、`agent/pre-step`、`system-prompt/assemble`，并安装 tools 兼容层。
 
 - `syncState`：按 agent 所属预设解析策略，结合已打开组算出 `hidden`，用 `tools.restrict({ deny })` 与兼容层一起过滤。
 - `installGuard`：agent 作用域的 guard，对隐藏工具的直接执行返回原因字符串。
 - `registerDiscoveryTool`：全局注册 `tool_list`（参数 `{ group: string }`），由本次调用的 agent 打开组。
 - `openGroup`：按标题（大小写不敏感）或 id 查找按需组，记入 `opened` 并刷新隐藏集合。
 - `onPreStep`：调用下一个 handler 后，若决策为 `enter`，根据当前按需组与目录历史追加/更新一条 `source.kind = "dsh-tool-lazy-catalog"` 的 user 消息（带 digest 去重；目录为空且从未发布时不注入）。
+- `onSystemPromptAssemble`：`system-prompt/assemble` waterfall 中，对 `hiddenPromptSections(policy, opened)` 命中的提示段打上 `retire: true`（`text` 为 `The earlier instructions from <name> no longer apply.`），让 Host 走自身的退休/撤回机制；未命中的段落原样返回。映射来自分组的 `promptSections`，省略时按工具名套用 `DEFAULT_PROMPT_SECTIONS`（`cua_run_code`/`cua` → `computer-use:dsh-cua`）。
 - `restoreOpened`/`maybeOpenGroup`：从会话日志里的 `tool_list` 调用与结果恢复已打开组，重连/重启后保持状态。
 - `applyCompaction`：`compaction/end` 时按 `settings.keepAfterCompaction` 保留最近使用（按会话内 `tool/call` 序号）的若干已打开组；未配置则不清空。
 - `recordCall`：从 `tool/result`（非错误、非 `run_code`）和 `tool/ptc-dispatch` 记账，写入 `LocalStatsStore`。
