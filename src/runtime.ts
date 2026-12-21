@@ -24,7 +24,7 @@ import {
   applyCatalogDecision,
   catalogHistory,
   isEnterDecision,
-  restoredOpenedGroups,
+  discoveryQuery,
 } from "./catalog.js";
 import {
   presetIdOfAgent,
@@ -52,10 +52,9 @@ interface AgentState {
   restriction?: () => void;
   /** Sorted hidden names the current restriction was built from; skips redundant rewrites. */
   restrictionKey?: string;
-  callScanSeq: number;
-  pendingCalls: Map<string, string>;
-  openedScanSeq: number;
-  lastKnownTools: Set<string>;
+  pendingCalls: Map<string, { name: string; query: string | undefined }>;
+  lastUse: Map<string, number>;
+  sequence: number;
 }
 
 export interface RuntimeOptions {
@@ -74,6 +73,9 @@ export class ToolLazyRuntime {
   private readonly uninstallCompat: Array<() => void> = [];
   private started = false;
   private knownTools = new Set<string>();
+  private readonly policies = new Map<string, EffectivePolicy>();
+  private policyConfig: ToolLazyConfig | undefined;
+  private protectedConfig: ToolLazyConfig | undefined;
   private observedSchemas = new Map<string, Map<string, { name: string; description?: string }>>();
   private refreshing = false;
   private refreshScheduled = false;
@@ -167,6 +169,7 @@ export class ToolLazyRuntime {
 
   /** Update hidden sets for every live agent after a config or tool change. */
   refresh(): void {
+    this.policyConfig = undefined;
     this.refreshScheduled = true;
     if (this.refreshing) return;
     this.refreshing = true;
@@ -203,10 +206,9 @@ export class ToolLazyRuntime {
       agent,
       hidden: new Set(),
       opened: new Set(),
-      callScanSeq: 0,
       pendingCalls: new Map(),
-      openedScanSeq: 0,
-      lastKnownTools: new Set(),
+      lastUse: new Map(),
+      sequence: 0,
     };
     this.states.set(agent, state);
     if (typeof sessionId === "string") this.stateBySession.set(sessionId, state);
@@ -228,22 +230,30 @@ export class ToolLazyRuntime {
   }
 
   private restoreOpened(state: AgentState): void {
+    const session = state.agent.session;
+    if (!session?.eventAt) return;
+    const end = session.seq ?? 0;
     const presetId = this.presetIdFor(state.agent);
-    const policy = resolvePolicy(this.options.config(), presetId ?? "");
-    const groups = onDemandGroups(policy);
-    const byTitle = new Map<string, string>();
-    for (const group of groups) byTitle.set(group.title.toLowerCase(), group.id);
-    const restored = restoredOpenedGroups(state.agent.session, (title) =>
-      byTitle.get(title.toLowerCase()),
-    );
-    for (const id of restored) state.opened.add(id);
-    const seq = state.agent.session?.seq ?? 0;
-    state.openedScanSeq = seq;
-    state.callScanSeq = seq;
+    if (presetId !== undefined) state.presetId = presetId;
+    for (let i = 0; i < end; i++) {
+      const event = session.eventAt(i);
+      if (event) this.consumeEvent(state, event);
+    }
   }
 
-  private policyFor(presetId: string | undefined): EffectivePolicy {
-    return resolvePolicy(protectFromConfig(this.options.config()), presetId ?? "");
+  private policyFor(presetId = ""): EffectivePolicy {
+    const config = this.options.config();
+    if (config !== this.policyConfig) {
+      this.protectedConfig = undefined;
+      this.policyConfig = config;
+      this.policies.clear();
+    }
+    let policy = this.policies.get(presetId);
+    if (!policy) {
+      policy = resolvePolicy((this.protectedConfig ??= protectFromConfig(config)), presetId);
+      this.policies.set(presetId, policy);
+    }
+    return policy;
   }
 
   private presetIdFor(agent: AgentLike): string | undefined {
@@ -272,7 +282,6 @@ export class ToolLazyRuntime {
     if (presetId !== undefined) state.presetId = presetId;
     const policy = this.policyFor(state.presetId);
     const known = this.collectKnownTools(state.agent);
-    state.lastKnownTools = known;
     for (const name of known) this.knownTools.add(name);
     const next = hiddenToolNames(policy, state.opened, known);
     state.hidden = next;
@@ -340,66 +349,52 @@ export class ToolLazyRuntime {
     if (typeof sessionId !== "string") return;
     const state = this.stateBySession.get(sessionId);
     if (state === undefined) return;
+    const size = state.opened.size;
+    const name = this.consumeEvent(state, event);
+    if (name && name !== "run_code") this.recordCall(state, name, event);
+    if (size !== state.opened.size) this.syncState(state);
+  }
+
+  /** 回放和实时事件使用相同的状态转换；只有实时事件会触发记账和刷新。 */
+  private consumeEvent(state: AgentState, event: SessionEventLike): string | undefined {
     const data = asRecord(event.data);
-    if (
-      event.type === "tool/call" &&
-      data !== undefined &&
-      typeof data.callId === "string" &&
-      typeof data.name === "string"
-    ) {
-      state.pendingCalls.set(data.callId, data.name);
-    } else if (event.type === "tool/result" && data !== undefined) {
-      const message = asRecord(data.message);
-      const callId = typeof message?.callId === "string" ? message.callId : undefined;
-      if (callId !== undefined) {
-        const name = state.pendingCalls.get(callId);
-        state.pendingCalls.delete(callId);
-        if (name !== undefined && message?.isError !== true && name !== "run_code") {
-          this.recordCall(state, name, event);
-        }
-      }
-    } else if (event.type === "tool/ptc-dispatch" && data !== undefined) {
-      if (typeof data.name === "string" && data.isError !== true && data.name !== "run_code") {
-        this.recordCall(state, data.name, event);
-      }
-    }
     if (event.type === "compaction/end") {
-      this.applyCompaction(event, state);
+      if (data?.error === undefined) this.compact(state);
+      return;
     }
-    if (
-      event.type === "tool/call" ||
-      event.type === "tool/ptc-dispatch" ||
-      event.type === "tool/result"
-    ) {
-      this.maybeOpenGroup(state);
+    if (!data) return;
+    if (event.type === "tool/result") {
+      const message = asRecord(data.message);
+      if (typeof message?.callId !== "string") return;
+      const call = state.pendingCalls.get(message.callId);
+      state.pendingCalls.delete(message.callId);
+      if (!call || message.isError === true) return;
+      return this.completeCall(state, call.name, call.query);
     }
+    if (event.type !== "tool/call" && event.type !== "tool/ptc-dispatch") return;
+    const name = data.name;
+    if (typeof name !== "string") return;
+    state.lastUse.set(name, ++state.sequence);
+    const query = name === DISCOVERY_TOOL_NAME ? discoveryQuery(data.arguments) : undefined;
+    if (event.type === "tool/ptc-dispatch") {
+      if (data.isError !== true) return this.completeCall(state, name, query);
+    } else if (typeof data.callId === "string") {
+      state.pendingCalls.set(data.callId, { name, query });
+    }
+  }
+
+  private completeCall(state: AgentState, name: string, query: string | undefined): string {
+    if (query) {
+      const group = findOnDemandGroup(onDemandGroups(this.policyFor(state.presetId)), query);
+      if (group) state.opened.add(group.id);
+    }
+    return name;
   }
 
   private recordCall(state: AgentState, name: string, event: SessionEventLike): void {
     const time = (event as { time?: unknown }).time;
     const timestamp = typeof time === "number" && Number.isFinite(time) ? time : Date.now();
     this.options.stats?.record(name, timestamp, state.agent.session?.id ?? state.agent.id);
-  }
-
-  private maybeOpenGroup(state: AgentState): void {
-    const session = state.agent.session;
-    if (session === undefined) return;
-    const from = state.openedScanSeq;
-    if ((session.seq ?? 0) <= from) return;
-    const policy = this.policyFor(this.presetIdFor(state.agent));
-    const groups = onDemandGroups(policy);
-    const byTitle = new Map<string, string>();
-    for (const group of groups) byTitle.set(group.title.toLowerCase(), group.id);
-    const restored = restoredOpenedGroups(session, (title) => byTitle.get(title.toLowerCase()));
-    let changed = false;
-    for (const id of restored) {
-      if (!state.opened.has(id)) {
-        state.opened.add(id);
-        changed = true;
-      }
-    }
-    state.openedScanSeq = session.seq ?? from;
-    if (changed) this.syncState(state);
   }
 
   /** Register the tool_list discovery tool on the global scope. */
@@ -540,36 +535,24 @@ export class ToolLazyRuntime {
   }
 
   /** Apply compaction retention: keep at most N opened groups. */
-  applyCompaction(event: SessionEventLike, state: AgentState): void {
-    if (event.type !== "compaction/end") return;
-    const data = asRecord(event.data);
-    if (data?.error !== undefined) return;
+  private compact(state: AgentState): void {
     const limit = this.options.config().settings.keepAfterCompaction;
-    if (limit === undefined) return;
-    if (state.opened.size <= limit) return;
-    const policy = this.policyFor(this.presetIdFor(state.agent));
-    const groups = onDemandGroups(policy);
-    const candidates = [...state.opened];
+    if (limit === undefined || state.opened.size <= limit) return;
+    if (limit === 0) {
+      state.opened.clear();
+      return;
+    }
     const recent = new Map<string, number>();
-    const session = state.agent.session;
-    const total = session?.seq ?? 0;
-    for (const group of groups) {
+    for (const group of onDemandGroups(this.policyFor(state.presetId))) {
       if (!state.opened.has(group.id)) continue;
-      let last = 0;
-      for (const toolName of group.tools) {
-        for (let seq = 0; seq < total; seq += 1) {
-          const ev = asRecord(session?.eventAt?.(seq));
-          if (ev?.type !== "tool/call") continue;
-          const d = asRecord(ev.data);
-          if (d?.name !== toolName) continue;
-          last = seq;
-        }
-      }
+      const last = group.tools.reduce(
+        (max, name) => Math.max(max, state.lastUse.get(name) ?? 0),
+        0,
+      );
       recent.set(group.id, last);
     }
-    candidates.sort((a, b) => (recent.get(b) ?? 0) - (recent.get(a) ?? 0));
-    state.opened = new Set(candidates.slice(0, limit));
-    this.syncState(state);
+    const ranked = [...state.opened].sort((a, b) => (recent.get(b) ?? 0) - (recent.get(a) ?? 0));
+    state.opened = new Set(ranked.slice(0, limit));
   }
 
   diagnostics(): Array<{

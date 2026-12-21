@@ -180,9 +180,15 @@ export function hiddenReason(
   toolName: string,
   openedGroupIds: ReadonlySet<string>,
 ): string | undefined {
-  if (PROTECTED_TOOLS.includes(toolName)) return undefined;
-  const group = groupForTool(policy, toolName);
-  if (group === undefined) return undefined;
+  return reasonForGroup(groupForTool(policy, toolName), toolName, openedGroupIds);
+}
+
+function reasonForGroup(
+  group: EffectiveGroup | undefined,
+  toolName: string,
+  openedGroupIds: ReadonlySet<string>,
+): string | undefined {
+  if (group === undefined || PROTECTED_TOOLS.includes(toolName)) return undefined;
   if (group.disabledTools.includes(toolName)) {
     return `tool ${JSON.stringify(toolName)} is disabled in group ${JSON.stringify(group.title)}`;
   }
@@ -202,9 +208,12 @@ export function hiddenToolNames(
   knownTools: Iterable<string>,
 ): Set<string> {
   const hidden = new Set<string>();
-  const known = Array.isArray(knownTools) ? knownTools : [...knownTools];
-  for (const toolName of known) {
-    if (hiddenReason(policy, toolName, openedGroupIds) !== undefined) hidden.add(toolName);
+  const groups = new Map<string, EffectiveGroup>();
+  for (const group of policy.groups) {
+    for (const name of group.toolNames) if (!groups.has(name)) groups.set(name, group);
+  }
+  for (const name of knownTools) {
+    if (reasonForGroup(groups.get(name), name, openedGroupIds) !== undefined) hidden.add(name);
   }
   return hidden;
 }

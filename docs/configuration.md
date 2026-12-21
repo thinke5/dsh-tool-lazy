@@ -5,6 +5,8 @@
 - 配置：`$DSH_HOME/tool-lazy.json`，`DSH_HOME` 未设时为 `~/.dsh/tool-lazy.json`；可用 `DSH_TOOL_LAZY_CONFIG` 指定完整路径。
 - 本地统计：`$DSH_HOME/tool-lazy-stats.json`，可用 `DSH_TOOL_LAZY_STATS` 覆盖。
 - 两个文件都使用临时文件 + rename 原子写入；配置文件内容为 `{ revision, config }`，`revision` 每次成功保存加 1。
+- 同一进程内的配置存储实例按绝对路径串行保存，不提供跨进程锁。保存成功后直接应用已归一化的配置。
+- 本地热度按本地时区自然日聚合，7 天和 30 天均包含今天，从首日零点开始。统计查询合并内存记录，不强制写盘。
 
 ## 配置结构（schema.ts）
 

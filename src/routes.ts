@@ -32,7 +32,7 @@ export interface RouteDeps {
   tools: () => ToolRuntimeLike | undefined;
   presets: () => AgentPresetsLike | undefined;
   runtime: ToolLazyRuntime;
-  reload?: () => void;
+  reload?: (config: ToolLazyConfig) => void;
 }
 
 function json(value: unknown, status = 200): Response {
@@ -157,27 +157,31 @@ async function presetToolSchemas(
 async function handleSnapshot(deps: RouteDeps): Promise<Response> {
   const stored = await deps.store.read();
   const presets = await presetListOfAsync(deps.presets());
-  const presetIds = new Set<string>(presets.map((preset) => preset.id));
-  const observablePresets = [...presetIds].sort();
+  const byId = new Map(presets.map((preset) => [preset.id, preset]));
+  const observablePresets = [...byId.keys()].sort();
+  const diagnostics = deps.runtime.diagnostics();
+  const hiddenByPreset = new Map<string, Set<string>>();
+  for (const { presetId, hidden } of diagnostics) {
+    if (presetId === undefined) continue;
+    const names = hiddenByPreset.get(presetId) ?? new Set<string>();
+    for (const name of hidden) names.add(name);
+    hiddenByPreset.set(presetId, names);
+  }
   const toolCatalog: Record<string, ToolInfo[]> = {};
   const tools = deps.tools();
   const presetsService = deps.presets();
   const knownToolNames = new Set<string>(toolNameUniverseOf(tools, undefined));
   for (const presetId of observablePresets) {
-    let schemas: ToolInfo[] = await presetToolSchemas(
+    const schemas: ToolInfo[] = await presetToolSchemas(
       presetsService,
       tools,
       presetId,
       knownToolNames,
     );
-    for (const agentDiag of deps.runtime.diagnostics()) {
-      if (agentDiag.presetId === presetId) {
-        for (const hidden of agentDiag.hidden) {
-          if (!schemas.some((item) => item.name === hidden)) {
-            schemas.push({ name: hidden });
-          }
-        }
-      }
+    const missing = hiddenByPreset.get(presetId);
+    if (missing) {
+      for (const schema of schemas) missing.delete(schema.name);
+      for (const name of missing) schemas.push({ name });
     }
     schemas.sort((a, b) => a.name.localeCompare(b.name));
     toolCatalog[presetId] = schemas;
@@ -198,7 +202,7 @@ async function handleSnapshot(deps: RouteDeps): Promise<Response> {
     revision: stored.revision,
     config: stored.config,
     presets: observablePresets.map((id) => {
-      const preset = presets.find((item) => item.id === id);
+      const preset = byId.get(id);
       return {
         id,
         title: preset?.title ?? preset?.name ?? id,
@@ -213,7 +217,7 @@ async function handleSnapshot(deps: RouteDeps): Promise<Response> {
     stats: {
       source: deps.stats === undefined ? "none" : "local",
     },
-    diagnostics: deps.runtime.diagnostics(),
+    diagnostics,
     schema: schemaSnapshot(),
   });
 }
@@ -268,8 +272,8 @@ async function handleSave(deps: RouteDeps, request: Request): Promise<Response> 
       },
     );
   }
+  deps.reload?.(saved.config);
   deps.runtime.refresh();
-  deps.reload?.();
   return json({ ok: true, revision: saved.revision, config: saved.config });
 }
 

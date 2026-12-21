@@ -219,72 +219,12 @@ export function applyCatalogDecision<T>(
   };
 }
 
-/** Collect the names of tools currently declared by a model step. */
-export function collectToolCallHistory(
-  session: { seq?: number; eventAt?(seq: number): unknown } | undefined,
-  fromSeq: number,
-): string[] {
-  const names: string[] = [];
-  if (session === undefined) return names;
-  for (let index = fromSeq; index < (session.seq ?? 0); index += 1) {
-    const event = asRecord(session.eventAt?.(index));
-    if (event === undefined || event.type !== "tool/call") continue;
-    const data = asRecord(event.data);
-    if (data !== undefined && typeof data.name === "string") names.push(data.name);
+/** 一次性解析发现工具的分组参数，兼容普通调用与 PTC。 */
+export function discoveryQuery(args: unknown): string | undefined {
+  try {
+    const record = asRecord(typeof args === "string" ? JSON.parse(args) : args);
+    return typeof record?.group === "string" ? record.group : undefined;
+  } catch {
+    return undefined;
   }
-  return names;
-}
-
-/** Read opened group ids from the session's tool_list calls and results. */
-export function restoredOpenedGroups(
-  session: { seq?: number; eventAt?(seq: number): unknown } | undefined,
-  openGroupIdsByTitle: (title: string) => string | undefined,
-): string[] {
-  const opened = new Set<string>();
-  if (session === undefined) return [];
-  const pending = new Map<string, string>();
-  const total = session.seq ?? 0;
-  for (let index = 0; index < total; index += 1) {
-    const event = asRecord(session.eventAt?.(index));
-    if (event === undefined) continue;
-    const data = asRecord(event.data);
-    if (data === undefined) continue;
-    if (event.type === "tool/call" || event.type === "tool/ptc-dispatch") {
-      const name = typeof data.name === "string" ? data.name : undefined;
-      if (name !== DISCOVERY_TOOL_NAME) continue;
-      let groupTitle: string | undefined;
-      if (event.type === "tool/call" && typeof data.arguments === "string") {
-        try {
-          const args = JSON.parse(data.arguments) as Record<string, unknown>;
-          if (typeof args.group === "string") groupTitle = args.group;
-        } catch {
-          // ignore malformed arguments
-        }
-      } else if (
-        event.type === "tool/ptc-dispatch" &&
-        typeof data.arguments === "object" &&
-        data.arguments !== null
-      ) {
-        const args = data.arguments as Record<string, unknown>;
-        if (typeof args.group === "string") groupTitle = args.group;
-      }
-      if (groupTitle === undefined) continue;
-      const groupId = openGroupIdsByTitle(groupTitle);
-      if (groupId === undefined) continue;
-      if (event.type === "tool/ptc-dispatch") {
-        if (data.isError !== true) opened.add(groupId);
-      } else if (typeof data.callId === "string") {
-        pending.set(data.callId, groupId);
-      }
-    } else if (event.type === "tool/result") {
-      const message = asRecord(data.message);
-      const callId = typeof message?.callId === "string" ? message.callId : undefined;
-      if (callId === undefined) continue;
-      const groupId = pending.get(callId);
-      if (groupId === undefined) continue;
-      pending.delete(callId);
-      if (message?.isError !== true) opened.add(groupId);
-    }
-  }
-  return [...opened];
 }

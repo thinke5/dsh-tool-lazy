@@ -10,7 +10,7 @@
 | `src/policy.ts`                | 从配置解析某个预设的生效策略：分组、组内禁用、`always/ondemand/off`；计算隐藏工具与隐藏原因。                                                                          |
 | `src/runtime.ts`               | 每个 agent 的运行时状态：隐藏集合、已打开分组、guard、前缀注入与会话事件处理。                                                                                         |
 | `src/registry.ts`              | 对 DSH 0.3 `ToolsService.getAll` 与 PTC root `bindings()/renderSdk()` 的兼容包装，按 agent 隐藏工具。                                                                  |
-| `src/catalog.ts`               | 生成按需分组目录消息，按 digest 去重；从会话记录恢复已打开的组。                                                                                                       |
+| `src/catalog.ts`               | 生成按需分组目录消息，按 digest 去重；解析普通调用和 PTC 的分组参数。                                                                                                  |
 | `src/dsh.ts`                   | 宿主服务的结构化接口与能力探测辅助（不直接 import `@deepseek-ai/*`）。                                                                                                 |
 | `src/suggest.ts`               | AI 建议：方案分组、分组命名；模型选择、流式响应收集、JSON 解析。                                                                                                       |
 | `src/stats.ts` / `src/heat.ts` | 本地按天调用计数与 dsh-context tally 解析/合并；`heat.ts` 是浏览器可用的纯函数。                                                                                       |
@@ -38,8 +38,8 @@
 - `openGroup`：按标题（大小写不敏感）或 id 查找按需组，记入 `opened` 并刷新隐藏集合。
 - `onPreStep`：调用下一个 handler 后，若决策为 `enter`，根据当前按需组与目录历史追加/更新一条 `source.kind = "dsh-tool-lazy-catalog"` 的 user 消息（带 digest 去重；目录为空且从未发布时不注入）。
 - `onSystemPromptAssemble`：`system-prompt/assemble` waterfall 中，对 `hiddenPromptSections(policy, opened)` 命中的提示段打上 `retire: true`（`text` 为 `The earlier instructions from <name> no longer apply.`），让 Host 走自身的退休/撤回机制；未命中的段落原样返回。映射来自分组的 `promptSections`，省略时按工具名套用 `DEFAULT_PROMPT_SECTIONS`（`cua_run_code`/`cua` → `computer-use:dsh-cua`）。
-- `restoreOpened`/`maybeOpenGroup`：从会话日志里的 `tool_list` 调用与结果恢复已打开组，重连/重启后保持状态。
-- `applyCompaction`：`compaction/end` 时按 `settings.keepAfterCompaction` 保留最近使用（按会话内 `tool/call` 序号）的若干已打开组；未配置则不清空。
+- `restoreOpened`：初始化时按顺序回放一次历史；`consumeEvent` 处理回放与实时事件，只有实时事件会记账。
+- `compact`：成功的 `compaction/end` 按 `settings.keepAfterCompaction` 保留最近使用的组。每组取成员工具在 `tool/call` 和 `tool/ptc-dispatch` 中最后出现的最大顺序；未配置则全部保留，0 则全部关闭。
 - `recordCall`：从 `tool/result`（非错误、非 `run_code`）和 `tool/ptc-dispatch` 记账，写入 `LocalStatsStore`。
 - `diagnostics()`：各 agent 的隐藏/已打开工具，供快照返回。
 
@@ -56,7 +56,7 @@
 
 ## 会话恢复
 
-`restoredOpenedGroups(session, titleToId)` 遍历 `tool/call` / `tool/ptc-dispatch` 中的 `tool_list` 参数与结果里的组 id，得到本会话曾打开过的组；运行时在 `agent/created`、`restoreOpened` 与每次 `maybeOpenGroup` 时合并。
+普通 `tool_list` 调用按 `callId` 配对成功结果，PTC 分发直接处理成功事件。分组按标题或 id 匹配，忽略大小写。压缩与开组按事件顺序生效，未完成调用可跨越回放与实时事件边界。实时事件无需重新读取历史。
 
 ## 测试覆盖点
 

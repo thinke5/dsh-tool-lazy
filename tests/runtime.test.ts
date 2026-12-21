@@ -14,7 +14,7 @@ import { ToolLazyRuntime } from "../src/runtime.js";
 import type { ToolLazyConfig } from "../src/schema.js";
 import { LocalStatsStore } from "../src/stats.js";
 import { registerRoutes } from "../src/routes.js";
-import { digestCatalogEntries, readCatalogEntries, restoredOpenedGroups } from "../src/catalog.js";
+import { digestCatalogEntries, readCatalogEntries } from "../src/catalog.js";
 
 class FakeSession {
   seq = 0;
@@ -373,10 +373,64 @@ describe("ToolLazyRuntime", () => {
     });
     runtime.refresh();
     runtime.openGroup(agent, "Extra");
-    agent.session.append("tool/call", { callId: "x", name: "other", arguments: "{}" });
-    const compactionEnd = { seq: 99, type: "compaction/end", data: {} };
-    state.emit("session/event", agent.session, compactionEnd);
-    expect(runtime.openedForAgent(agent).size).toBeLessThanOrEqual(1);
+    const session = agent.session;
+    const send = (type: string, data: unknown) =>
+      state.emit("session/event", session, session.append(type, data));
+    for (const group of ["Files", "Extra"])
+      send("tool/ptc-dispatch", { name: "tool_list", arguments: { group } });
+    for (const name of ["write_file", "other", "read_file"])
+      send("tool/call", { name, callId: name });
+    send("compaction/end", {});
+    expect([...runtime.openedForAgent(agent)]).toEqual(["g-files"]);
+    send("tool/ptc-dispatch", { name: "shell" });
+    expect([...runtime.openedForAgent(agent)]).toEqual(["g-files"]);
+    state.emit("agent/disposed", agent);
+    state.emit("agent/created", agent);
+    expect([...runtime.openedForAgent(agent)]).toEqual(["g-files"]);
+    send("tool/ptc-dispatch", { name: "tool_list", arguments: { group: "Extra" } });
+    send("tool/ptc-dispatch", { name: "other" });
+    send("compaction/end", {});
+    expect([...runtime.openedForAgent(agent)]).toEqual(["g-extra"]);
+    state.config.settings.keepAfterCompaction = 0;
+    send("compaction/end", {});
+    send("tool/ptc-dispatch", { name: "other" });
+    expect(runtime.openedForAgent(agent).size).toBe(0);
+    runtime.dispose();
+  });
+
+  it("finishes pending discovery after replay without rescanning prior events", () => {
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("incremental");
+    const session = agent.session;
+    session.append("tool/call", {
+      name: "tool_list",
+      callId: "pending",
+      arguments: JSON.stringify({ group: "Files" }),
+    });
+    let reads = 0;
+    session.eventAt = (i: number) => {
+      reads++;
+      return session.events[i];
+    };
+    state.emit("agent/created", agent);
+    state.emit(
+      "session/event",
+      session,
+      session.append("tool/result", { message: { callId: "pending" } }),
+    );
+    for (let i = 0; i < 1000; i++)
+      state.emit("session/event", session, session.append("tool/ptc-dispatch", { name: "other" }));
+    expect([...runtime.openedForAgent(agent)]).toEqual(["g-files"]);
+    expect(reads).toBeLessThanOrEqual(session.seq);
+    runtime.dispose();
   });
 
   it("retires a mapped prompt section while its group is hidden", async () => {
@@ -453,19 +507,27 @@ describe("catalog helpers", () => {
   });
 
   it("restores opened groups by title case-insensitively", () => {
-    const session = new FakeSession("s");
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    const agent = makeAgent("case");
+    const session = agent.session;
     session.append("tool/call", {
       callId: "c1",
       name: "tool_list",
       arguments: JSON.stringify({ group: "FiLeS" }),
     });
     session.append("tool/result", { message: { callId: "c1", isError: false } });
-    expect(
-      restoredOpenedGroups(session as never, (title) =>
-        title.toLowerCase() === "files" ? "g-files" : undefined,
-      ),
-    ).toEqual(["g-files"]);
-    expect(restoredOpenedGroups(session as never, () => undefined)).toEqual([]);
+    session.append("tool/ptc-dispatch", { name: "tool_list", arguments: { group: "unknown" } });
+    runtime.start();
+    state.emit("agent/created", agent);
+    expect([...runtime.openedForAgent(agent)]).toEqual(["g-files"]);
+    runtime.dispose();
   });
 });
 
@@ -556,7 +618,11 @@ describe("routes", () => {
       config: () => config(),
       stats,
     });
+    let applied: ToolLazyConfig | undefined;
     const dispose = registerRoutes({
+      reload: (next: ToolLazyConfig) => {
+        applied = next;
+      },
       ctx: ctx2,
       store,
       stats,
@@ -590,6 +656,7 @@ describe("routes", () => {
     expect(saved?.status).toBe(200);
     const savedBody = (await saved?.json()) as { revision: number };
     expect(savedBody.revision).toBe(1);
+    expect(applied).toEqual((await store.read()).config);
 
     const conflictReq = new Request("http://x/api/tool-lazy/save", {
       method: "POST",

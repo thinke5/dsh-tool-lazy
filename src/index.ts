@@ -32,7 +32,7 @@ export function apply(ctx: unknown): void {
   const store = new ConfigStore();
   const stats = new LocalStatsStore();
   let currentConfig: ToolLazyConfig = emptyConfig();
-  let loaded = false;
+  let savedDuringStartup = false;
 
   const runtime = new ToolLazyRuntime({
     ctx: context,
@@ -51,12 +51,9 @@ export function apply(ctx: unknown): void {
   const disposeTimer = (): (() => void) => {
     const handle = { disposed: false };
     const run = async (): Promise<void> => {
-      if (!loaded) {
-        const stored = await store.read();
-        if (handle.disposed) return;
-        currentConfig = stored.config;
-        loaded = true;
-      }
+      const stored = await store.read();
+      if (handle.disposed) return;
+      if (!savedDuringStartup) currentConfig = stored.config;
       runtime.start();
       runtime.refresh();
       const tools = toolsSource();
@@ -96,14 +93,9 @@ export function apply(ctx: unknown): void {
     tools: toolsSource,
     presets: presetsSource,
     runtime,
-    reload: () => {
-      void store
-        .read()
-        .then((stored) => {
-          currentConfig = stored.config;
-          runtime.refresh();
-        })
-        .catch(() => undefined);
+    reload: (config) => {
+      currentConfig = config;
+      savedDuringStartup = true;
     },
   });
 
