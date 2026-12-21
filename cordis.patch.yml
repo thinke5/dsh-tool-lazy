@@ -1,0 +1,4 @@
+# dsh bundle layer: mount the Host tool-lazy plugin.
+- insert:
+    - id: dsh-tool-lazy
+      name: "@thinke5/dsh-tool-lazy"

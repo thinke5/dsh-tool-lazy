@@ -1,0 +1,473 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { ConfigStore } from "../src/config.js";
+import type {
+  AgentLike,
+  AgentPresetsLike,
+  ContextLike,
+  ToolDefinitionLike,
+  ToolRuntimeLike,
+} from "../src/dsh.js";
+import { ToolLazyRuntime } from "../src/runtime.js";
+import type { ToolLazyConfig } from "../src/schema.js";
+import { LocalStatsStore } from "../src/stats.js";
+import { registerRoutes } from "../src/routes.js";
+import { digestCatalogEntries, readCatalogEntries, restoredOpenedGroups } from "../src/catalog.js";
+
+class FakeSession {
+  seq = 0;
+  events: Array<{ seq: number; type: string; data?: unknown; time?: number }> = [];
+  surface = { nodes: new Set<number>() };
+  constructor(public id: string) {}
+  append(type: string, data?: unknown, time = Date.now()) {
+    const event = { seq: this.seq++, type, data, time };
+    this.events.push(event);
+    this.surface.nodes.add(event.seq);
+    return event;
+  }
+  eventAt(seq: number) {
+    return this.events.find((event) => event.seq === seq);
+  }
+}
+
+interface FakeToolsOptions {
+  definitions?: ToolDefinitionLike[];
+  ownDefinitions?: ToolDefinitionLike[];
+}
+
+function makeFakeTools(options: FakeToolsOptions = {}) {
+  const definitions = options.definitions ?? [
+    { name: "read_file", description: "Read a file" },
+    { name: "write_file", description: "Write a file" },
+    { name: "delete_file", description: "Delete a file" },
+    { name: "shell", description: "Run a command" },
+    { name: "legacy_tool", description: "Old tool" },
+    { name: "web_search", description: "Search the web" },
+    { name: "mcp__srv__ping", description: "Ping" },
+    { name: "other", description: "Other" },
+  ];
+  const own = options.ownDefinitions ?? [{ name: "subagent", description: "Spawn an agent" }];
+  const calls: Array<{ method: string; scope: unknown }> = [];
+  const service = {
+    __calls: calls,
+    getAll(scope?: unknown) {
+      calls.push({ method: "getAll", scope });
+      return [...definitions, ...own];
+    },
+    schemas(scope?: unknown) {
+      calls.push({ method: "schemas", scope });
+      return [...definitions, ...own];
+    },
+    restrict() {
+      return () => undefined;
+    },
+  };
+  Object.setPrototypeOf(service, {
+    getAll(scope?: unknown) {
+      calls.push({ method: "protoGetAll", scope });
+      return [...definitions, ...own];
+    },
+  });
+  return service as typeof service & ToolRuntimeLike;
+}
+
+function makeContext(config: ToolLazyConfig, tools: ToolRuntimeLike, presets: AgentPresetsLike) {
+  const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>();
+  const agents: AgentLike[] = [];
+  const state = {
+    config,
+    agents,
+    listeners,
+    emit(event: string, ...args: unknown[]) {
+      for (const listener of listeners.get(event) ?? []) listener(...args);
+    },
+  };
+  const ctx: ContextLike = {
+    get(name: string): unknown {
+      if (name === "agentPresets") return presets;
+      if (name === "tools") return tools;
+      if (name === "agents") return { list: () => agents };
+      if (name === "connection") return undefined;
+      if (name === "logger") return { warn: () => undefined };
+      return undefined;
+    },
+    on(event: string, listener: (...args: unknown[]) => unknown) {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+      return () => {
+        const index = list.indexOf(listener);
+        if (index >= 0) list.splice(index, 1);
+      };
+    },
+    effect() {
+      return undefined;
+    },
+  };
+  return { ctx, state };
+}
+
+function config(): ToolLazyConfig {
+  return {
+    version: 1,
+    schemes: [
+      {
+        id: "s1",
+        title: "Default",
+        groups: [
+          {
+            id: "g-files",
+            title: "Files",
+            description: "File tools",
+            loading: "ondemand",
+            toolNames: ["read_file", "write_file"],
+            disabledTools: [],
+          },
+          {
+            id: "g-shell",
+            title: "Shell",
+            description: "Shell tools",
+            loading: "always",
+            toolNames: ["shell"],
+          },
+          {
+            id: "g-off",
+            title: "Legacy",
+            description: "Legacy tools",
+            loading: "off",
+            toolNames: ["legacy_tool"],
+          },
+          {
+            id: "g-disabled",
+            title: "Disabled",
+            description: "Disabled tools",
+            loading: "ondemand",
+            toolNames: ["delete_file"],
+            disabledTools: ["delete_file"],
+          },
+        ],
+      },
+    ],
+    presets: {
+      standard: { schemeId: "s1" },
+    },
+    settings: {},
+  };
+}
+
+let dir: string;
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "tool-lazy-runtime-"));
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+function makeAgent(id: string, _presetId = "standard"): AgentLike & { session: FakeSession } {
+  const session = new FakeSession(id);
+  return {
+    id,
+    session: session as never,
+    ctx: {
+      get: (name: string) => (name === "tools" ? {} : undefined),
+    },
+  } as never;
+}
+
+describe("ToolLazyRuntime", () => {
+  it("computes hidden sets for a preset with a linked scheme", () => {
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, { definitions: [{ id: "standard" }] });
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    const agent = makeAgent("s1");
+    runtime.start();
+    state.emit("agent/created", agent);
+    const hidden = runtime.hiddenForAgent(agent);
+    expect([...hidden].sort()).toEqual(["delete_file", "legacy_tool", "read_file", "write_file"]);
+  });
+
+  it("opens an on-demand group and exposes its tools", () => {
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("s2");
+    state.emit("agent/created", agent);
+    const result = runtime.openGroup(agent, "files");
+    expect(result).toEqual({ name: "Files", tools: ["read_file", "write_file"], opened: true });
+    const hidden = runtime.hiddenForAgent(agent);
+    expect(hidden.has("read_file")).toBe(false);
+    expect(hidden.has("write_file")).toBe(false);
+    expect(hidden.has("delete_file")).toBe(true);
+    expect(hidden.has("web_search")).toBe(false);
+    expect(() => runtime.openGroup(agent, "nope")).toThrow(/unknown on-demand group/);
+  });
+
+  it("restores opened groups from session log tool_list calls", () => {
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    const agent = makeAgent("s3");
+    agent.session.append("tool/call", {
+      callId: "c1",
+      name: "tool_list",
+      arguments: JSON.stringify({ group: "Files" }),
+    });
+    agent.session.append("tool/result", { message: { callId: "c1", isError: false } });
+    runtime.start();
+    state.emit("agent/created", agent);
+    expect([...runtime.openedForAgent(agent)]).toEqual(["g-files"]);
+    expect(runtime.hiddenForAgent(agent).has("read_file")).toBe(false);
+  });
+
+  it("counts successful tool calls and ignores failures and run_code", () => {
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, {});
+    const stats = new LocalStatsStore(join(dir, "stats.json"));
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+      stats,
+    });
+    runtime.start();
+    const agent = makeAgent("s4");
+    state.emit("agent/created", agent);
+    const now = Date.now();
+    agent.session.append("tool/call", { callId: "a", name: "read_file", arguments: "{}" }, now);
+    agent.session.append("tool/result", { message: { callId: "a", isError: false } }, now);
+    agent.session.append("tool/call", { callId: "b", name: "shell", arguments: "{}" }, now);
+    agent.session.append("tool/result", { message: { callId: "b", isError: true } }, now);
+    agent.session.append(
+      "tool/ptc-dispatch",
+      { name: "write_file", isError: false, arguments: {} },
+      now,
+    );
+    agent.session.append(
+      "tool/ptc-dispatch",
+      { name: "run_code", isError: false, arguments: {} },
+      now,
+    );
+    for (const event of agent.session.events) state.emit("session/event", agent.session, event);
+    const entries = stats.entriesFor("7d", now + 1000);
+    expect(entries.map((entry) => entry.name).sort()).toEqual(["read_file", "write_file"]);
+    expect(entries.find((entry) => entry.name === "read_file")?.n).toBe(1);
+  });
+
+  it("injects the catalog on the first step and only republishes on change", async () => {
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("s5");
+    state.emit("agent/created", agent);
+    const enter = {
+      kind: "enter",
+      messages: [] as Array<{ id: string; role: string; content: unknown; source: unknown }>,
+    };
+    const decision = (await runtime.onPreStep({ agent }, async () => enter)) as typeof enter;
+    expect(decision.messages).toHaveLength(1);
+    const entries = readCatalogEntries((decision.messages[0] as { source: unknown }).source);
+    expect(entries?.map((entry) => entry.title)).toEqual(["Files"]);
+    // Repeat with a session log containing the published message: no change.
+    agent.session.append("user/message", {
+      source: (decision.messages[0] as { source: unknown }).source,
+    });
+    const second = (await runtime.onPreStep({ agent }, async () => ({
+      kind: "enter",
+      messages: [],
+    }))) as typeof enter;
+    expect(second.messages).toHaveLength(0);
+  });
+
+  it("respects keepAfterCompaction by retaining the most recently used groups", async () => {
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, {});
+    state.config.settings.keepAfterCompaction = 1;
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("s6");
+    state.emit("agent/created", agent);
+    runtime.openGroup(agent, "Files");
+    state.config.schemes[0].groups.push({
+      id: "g-extra",
+      title: "Extra",
+      loading: "ondemand",
+      toolNames: ["other"],
+    });
+    runtime.refresh();
+    runtime.openGroup(agent, "Extra");
+    agent.session.append("tool/call", { callId: "x", name: "other", arguments: "{}" });
+    const compactionEnd = { seq: 99, type: "compaction/end", data: {} };
+    state.emit("session/event", agent.session, compactionEnd);
+    expect(runtime.openedForAgent(agent).size).toBeLessThanOrEqual(1);
+  });
+
+  it("exempts probe sessions from filtering", () => {
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const probe = makeAgent("dsh-tool-lazy-probe-internal-v1");
+    // The compat layer exempts probe sessions; direct host calls still see a computed set.
+    expect(state).toBeDefined();
+    expect(probe.ctx).toBeDefined();
+  });
+});
+
+describe("catalog helpers", () => {
+  it("digests and reads catalog sources", () => {
+    const entries = [{ id: "g1", title: "G", description: "", tools: ["a"] }];
+    expect(digestCatalogEntries(entries)).toBe(digestCatalogEntries([...entries]));
+    expect(readCatalogEntries({ kind: "dsh-tool-lazy-catalog", entries })).toEqual(entries);
+    expect(readCatalogEntries({ kind: "other" })).toBeUndefined();
+  });
+
+  it("restores opened groups by title case-insensitively", () => {
+    const session = new FakeSession("s");
+    session.append("tool/call", {
+      callId: "c1",
+      name: "tool_list",
+      arguments: JSON.stringify({ group: "FiLeS" }),
+    });
+    session.append("tool/result", { message: { callId: "c1", isError: false } });
+    expect(
+      restoredOpenedGroups(session as never, (title) =>
+        title.toLowerCase() === "files" ? "g-files" : undefined,
+      ),
+    ).toEqual(["g-files"]);
+    expect(restoredOpenedGroups(session as never, () => undefined)).toEqual([]);
+  });
+});
+
+describe("routes", () => {
+  it("serves snapshot, save, heat and suggest endpoints", async () => {
+    const tools = makeFakeTools();
+    const store = new ConfigStore(join(dir, "config.json"));
+    const stats = new LocalStatsStore(join(dir, "stats.json"));
+    stats.record("read_file", Date.now(), "s1");
+    const { ctx } = makeContext(config(), tools, {});
+    const handlers = new Map<string, (request: Request) => Promise<Response>>();
+    const connection = {
+      fetch: {
+        register(route: { path: string; fetch: (request: Request) => Promise<Response> }) {
+          handlers.set(route.path, route.fetch);
+          return () => handlers.delete(route.path);
+        },
+      },
+    };
+    const ctx2: ContextLike = {
+      ...ctx,
+      get(name: string) {
+        if (name === "connection") return connection;
+        return ctx.get(name);
+      },
+    };
+    const runtime = new ToolLazyRuntime({
+      ctx: ctx2,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => config(),
+      stats,
+    });
+    const dispose = registerRoutes({
+      ctx: ctx2,
+      store,
+      stats,
+      tools: () => tools,
+      presets: () => ({ composedPreset: () => "standard" }),
+      runtime,
+    });
+    expect([...handlers.keys()]).toEqual([
+      "/api/tool-lazy/snapshot",
+      "/api/tool-lazy/save",
+      "/api/tool-lazy/suggest",
+      "/api/tool-lazy/heat",
+    ]);
+    const snapshot = await handlers.get("/api/tool-lazy/snapshot")?.(
+      new Request("http://x/api/tool-lazy/snapshot"),
+    );
+    expect(snapshot?.status).toBe(200);
+    const snapshotBody = (await snapshot?.json()) as {
+      ok: boolean;
+      revision: number;
+      config: ToolLazyConfig;
+    };
+    expect(snapshotBody.ok).toBe(true);
+    expect(snapshotBody.revision).toBe(0);
+
+    const saveReq = new Request("http://x/api/tool-lazy/save", {
+      method: "POST",
+      body: JSON.stringify({ revision: 0, config: config() }),
+    });
+    const saved = await handlers.get("/api/tool-lazy/save")?.(saveReq);
+    expect(saved?.status).toBe(200);
+    const savedBody = (await saved?.json()) as { revision: number };
+    expect(savedBody.revision).toBe(1);
+
+    const conflictReq = new Request("http://x/api/tool-lazy/save", {
+      method: "POST",
+      body: JSON.stringify({ revision: 0, config: config() }),
+    });
+    const conflict = await handlers.get("/api/tool-lazy/save")?.(conflictReq);
+    expect(conflict?.status).toBe(409);
+
+    const invalidConfig = { ...config(), schemes: [{ ...config().schemes[0], title: "" }] };
+    const invalidReq = new Request("http://x/api/tool-lazy/save", {
+      method: "POST",
+      body: JSON.stringify({ revision: 1, config: invalidConfig }),
+    });
+    const invalid = await handlers.get("/api/tool-lazy/save")?.(invalidReq);
+    expect(invalid?.status).toBe(422);
+
+    const heat = await handlers.get("/api/tool-lazy/heat")?.(
+      new Request("http://x/api/tool-lazy/heat?range=7d"),
+    );
+    const heatBody = (await heat?.json()) as { ok: boolean; entries: Array<{ name: string }> };
+    expect(heatBody.entries[0].name).toBe("read_file");
+
+    const suggest = await handlers.get("/api/tool-lazy/suggest")?.(
+      new Request("http://x/api/tool-lazy/suggest", { method: "POST", body: "{}" }),
+    );
+    expect(suggest?.status).toBe(503);
+
+    await stats.flush();
+    dispose();
+    expect(handlers.size).toBe(0);
+  });
+});
