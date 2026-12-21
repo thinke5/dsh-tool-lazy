@@ -67,6 +67,15 @@ describe("ConfigStore", () => {
     expect(results.filter((result) => !result.ok)).toHaveLength(1);
   });
 
+  it("serializes separate stores targeting the same file", async () => {
+    const path = join(dir, "config.json");
+    const results = await Promise.all(
+      [sample(), emptyConfig()].map((value) => new ConfigStore(path).save(0, value)),
+    );
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results).toContainEqual({ ok: false, conflict: true, revision: 1 });
+  });
+
   it("reads normalized config from a hand-edited file", async () => {
     const path = join(dir, "config.json");
     await writeFile(

@@ -5,7 +5,7 @@
  * a monotonically increasing revision for optimistic concurrency.
  */
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { emptyConfig, normalizeConfig, type ToolLazyConfig } from "./schema.js";
@@ -42,7 +42,8 @@ export function defaultStatsPath(): string {
 export class ConfigStore {
   constructor(private readonly filePath: string = defaultConfigPath()) {}
 
-  private queue: Promise<unknown> = Promise.resolve();
+  // 同一进程内，对同一路径的读取、版本比较与替换必须串行。
+  private static readonly writes = new Map<string, Promise<void>>();
 
   async read(): Promise<StoredConfig> {
     try {
@@ -97,16 +98,18 @@ export class ConfigStore {
       }
       return { ok: true as const, revision: nextRevision, config: normalized };
     };
-    const result = await this.enqueue(run);
-    return result;
-  }
-
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(task, task);
-    this.queue = next.then(
+    const path = resolve(this.filePath);
+    const previous = ConfigStore.writes.get(path) ?? Promise.resolve();
+    const next = previous.then(run);
+    const tail = next.then(
       () => undefined,
       () => undefined,
     );
-    return next;
+    ConfigStore.writes.set(path, tail);
+    try {
+      return await next;
+    } finally {
+      if (ConfigStore.writes.get(path) === tail) ConfigStore.writes.delete(path);
+    }
   }
 }
