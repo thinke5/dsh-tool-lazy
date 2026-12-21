@@ -151,12 +151,13 @@ export function App() {
   const [saveError, setSaveError] = useState<SaveError>();
   const [notice, setNotice] = useState<Notice>();
   const [editorSchemeId, setEditorSchemeId] = useState<string | null>(null);
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   const [descInvalid, setDescInvalid] = useState<Set<string>>(new Set());
   const [editorError, setEditorError] = useState<string>();
   const [editorNotice, setEditorNotice] = useState<string>();
   const [toolQuery, setToolQuery] = useState("");
   const [pendingGroupFocus, setPendingGroupFocus] = useState<string>();
+  const [pendingDescFocus, setPendingDescFocus] = useState<string>();
   const [confirmState, setConfirmState] = useState<ConfirmState>();
   const [hoverGroupId, setHoverGroupId] = useState<string>();
   const [reorderHover, setReorderHover] = useState<{
@@ -195,7 +196,7 @@ export function App() {
       setAi(undefined);
       setGroupAi(undefined);
       setEditorSchemeId(null);
-      setCollapsedGroups(new Set());
+      setExpandedGroups(new Set());
       setDescInvalid(new Set());
       setEditorError(undefined);
       setEditorNotice(undefined);
@@ -297,6 +298,16 @@ export function App() {
     }
     setPendingGroupFocus(undefined);
   }, [pendingGroupFocus, draft]);
+
+  useEffect(() => {
+    if (pendingDescFocus === undefined) return;
+    const node = document.querySelector(`[data-group-desc="${pendingDescFocus}"]`);
+    if (node instanceof HTMLInputElement) {
+      node.focus();
+      node.scrollIntoView({ block: "center" });
+    }
+    setPendingDescFocus(undefined);
+  }, [pendingDescFocus, draft]);
 
   const mark = (next: ToolLazyConfig): void => {
     setDraft(next);
@@ -406,6 +417,7 @@ export function App() {
     setEditorNotice(undefined);
     setDescInvalid(new Set());
     setToolQuery("");
+    setExpandedGroups(new Set());
     setGroupAi(undefined);
     setHoverGroupId(undefined);
     setHoverTool(undefined);
@@ -427,17 +439,18 @@ export function App() {
     }
     const missing = scheme.groups.filter((group) => (group.description ?? "").trim().length === 0);
     if (missing.length > 0) {
+      setExpandedGroups((current) => {
+        const next = new Set(current);
+        for (const group of missing) next.add(scheme.id + ":" + group.id);
+        return next;
+      });
       setDescInvalid(new Set(missing.map((group) => group.id)));
       const first = missing[0];
       if (first !== undefined) {
         setEditorError(
           tr("editorDescRequired", { title: first.title.trim() || tr("groupNamePlaceholder") }),
         );
-        const node = document.querySelector(`[data-group-desc="${first.id}"]`);
-        if (node instanceof HTMLInputElement) {
-          node.focus();
-          node.scrollIntoView({ block: "center" });
-        }
+        setPendingDescFocus(first.id);
       }
       return;
     }
@@ -456,6 +469,11 @@ export function App() {
       ),
     );
     mark(added.config);
+    setExpandedGroups((current) => {
+      const next = new Set(current);
+      next.add(editorScheme.id + ":" + added.groupId);
+      return next;
+    });
     setPendingGroupFocus(added.groupId);
     setDescInvalid(new Set());
     setEditorError(undefined);
@@ -492,7 +510,7 @@ export function App() {
       onConfirm: () => {
         mark(removeGroup(draftRef.current ?? draft, scheme.id, group.id));
         setGroupAi(undefined);
-        setCollapsedGroups((current) => {
+        setExpandedGroups((current) => {
           const next = new Set(current);
           next.delete(scheme.id + ":" + group.id);
           return next;
@@ -538,6 +556,7 @@ export function App() {
     const preview = ai?.preview;
     if (preview === undefined) return;
     mark(applyGeneratedScheme(draft, editorScheme.id, preview, { replaceExisting }));
+    setExpandedGroups(new Set());
     setAi(undefined);
     setEditorNotice(tr(preview.groups.length === 0 ? "aiEmptyGroups" : "aiApplied"));
   };
@@ -838,7 +857,7 @@ export function App() {
 
   const renderGroup = (scheme: ToolScheme, group: ToolGroup) => {
     const key = scheme.id + ":" + group.id;
-    const collapsed = collapsedGroups.has(key);
+    const collapsed = !expandedGroups.has(key);
     const groupTitle = group.title.trim() || tr("groupNamePlaceholder");
     const invalid = descInvalid.has(group.id);
     const otherGroups = scheme.groups.filter((item) => item.id !== group.id);
@@ -850,13 +869,23 @@ export function App() {
         className={
           "tl_group" +
           (collapsed ? " tl_collapsed" : "") +
-          (hoverGroupId === group.id ? " tl_drop_target" : "")
+          (hoverGroupId === group.id ? " tl_drop_target" : "") +
+          (reorderHover?.groupId === group.id ? " tl_drop_" + reorderHover.pos : "")
         }
         data-group-id={group.id}
         aria-label={groupTitle}
         onDragOver={(event) => {
           const payload = dragRef.current;
-          if (payload === undefined || payload.kind !== "tool") return;
+          if (payload === undefined) return;
+          if (payload.kind === "group") {
+            if (payload.groupId === group.id) return;
+            event.preventDefault();
+            const rect = event.currentTarget.getBoundingClientRect();
+            const pos = event.clientY > rect.top + rect.height / 2 ? "after" : "before";
+            setReorderHover({ groupId: group.id, pos });
+            setHoverGroupId(undefined);
+            return;
+          }
           event.preventDefault();
           if ((event.target as HTMLElement).closest("[data-tool-row]") !== null) return;
           setHoverGroupId(group.id);
@@ -865,9 +894,16 @@ export function App() {
         onDragLeave={(event) => {
           if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
           if (hoverGroupId === group.id) setHoverGroupId(undefined);
+          if (reorderHover?.groupId === group.id) setReorderHover(null);
         }}
         onDrop={(event) => {
-          if ((event.target as HTMLElement).closest("[data-tool-row]") !== null) return;
+          const payload = dragRef.current;
+          if (
+            payload?.kind === "tool" &&
+            (event.target as HTMLElement).closest("[data-tool-row]") !== null
+          ) {
+            return;
+          }
           dropOnGroup(event, scheme, group.id, true);
         }}
       >
@@ -888,7 +924,7 @@ export function App() {
             aria-expanded={!collapsed}
             aria-label={tr(collapsed ? "groupExpand" : "groupCollapse", { title: groupTitle })}
             onClick={() => {
-              setCollapsedGroups((current) => {
+              setExpandedGroups((current) => {
                 const next = new Set(current);
                 if (next.has(key)) next.delete(key);
                 else next.add(key);

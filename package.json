@@ -15,6 +15,7 @@
     "lib/",
     "locale/*.json",
     "cordis.patch.yml",
+    "docs/",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",

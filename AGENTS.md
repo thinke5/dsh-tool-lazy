@@ -1,6 +1,12 @@
 # AGENTS.md
 
-给在此仓库工作的 AI/协作者的简短说明（详细用法见 [README.md](./README.md)）。
+给在此仓库工作的 AI/协作者的简短说明。面向使用的说明见 [README.md](./README.md)，技术细节在 [docs/](./docs/)：
+
+- [docs/architecture.md](./docs/architecture.md)：策略、运行时、目录注入、会话恢复与兼容层
+- [docs/configuration.md](./docs/configuration.md)：配置结构、归一化与校验
+- [docs/http-api.md](./docs/http-api.md)：HTTP 路由与错误码
+- [docs/settings-page.md](./docs/settings-page.md)：设置页布局、交互与样式
+- [docs/development.md](./docs/development.md)：构建、测试与约定
 
 ## 项目
 
