@@ -5,6 +5,7 @@
  * detection, and validation testable without a DOM.
  */
 import type {
+  GenerationSettings,
   GroupLoading,
   PresetBinding,
   ToolGroup,
@@ -52,6 +53,48 @@ export function loadDraft(snapshot: { config: ToolLazyConfig; revision: number }
   revision: number;
 } {
   return { draft: cloneConfig(snapshot.config), revision: snapshot.revision };
+}
+
+export function updateGeneration(
+  draft: ToolLazyConfig,
+  field: keyof GenerationSettings,
+  value: string,
+): ToolLazyConfig {
+  const settings = { ...draft.settings };
+  const generation = { ...settings.generation };
+  if (value.trim()) generation[field] = value;
+  else delete generation[field];
+  if (Object.keys(generation).length > 0) settings.generation = generation;
+  else delete settings.generation;
+  return { ...draft, settings };
+}
+
+/** 留空与 0 含义不同。非法输入保留在表单中，不交给 Host 静默取整。 */
+export function updateRetention(draft: ToolLazyConfig, raw: string): ToolLazyConfig | undefined {
+  const settings = { ...draft.settings };
+  const value = raw.trim();
+  if (!value) delete settings.keepAfterCompaction;
+  else if (/^\d+$/.test(value) && Number.isSafeInteger(Number(value)))
+    settings.keepAfterCompaction = Number(value);
+  else return undefined;
+  return { ...draft, settings };
+}
+
+export function parsePromptSections(raw: string): string[] {
+  return [
+    ...new Set(
+      raw
+        .split(/[,，\n]/)
+        .map((name) => name.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+export function presetChoices(snapshot: SnapshotData): PresetInfo[] {
+  const available = new Set(snapshot.presets.map((p) => p.id));
+  const saved = Object.keys(snapshot.config.presets).filter((id) => !available.has(id));
+  return [...snapshot.presets, ...saved.map((id) => ({ id, title: id }))];
 }
 
 export function newId(prefix: string, taken: ReadonlySet<string>): string {
@@ -191,9 +234,9 @@ export function updateGroup(
     if (patch.description.trim().length === 0) delete group.description;
     else group.description = patch.description;
   }
-  if (patch.promptSections !== undefined) {
-    if (patch.promptSections.length === 0) group.promptSections = [];
-    else group.promptSections = patch.promptSections;
+  if ("promptSections" in patch) {
+    if (patch.promptSections === undefined) delete group.promptSections;
+    else group.promptSections = [...patch.promptSections];
   }
   return next;
 }
@@ -231,18 +274,19 @@ export function moveTool(
   const next = cloneConfig(draft);
   const scheme = next.schemes.find((item) => item.id === schemeId);
   if (scheme === undefined) return next;
+  const target = scheme.groups.find((group) => group.id === targetGroupId);
+  if (targetGroupId !== undefined && !target) return draft;
   for (const group of scheme.groups) {
     const position = group.toolNames.indexOf(toolName);
     if (position >= 0) {
       group.toolNames.splice(position, 1);
-      group.disabledTools = (group.disabledTools ?? []).filter((name) => name !== toolName);
-      if (group.disabledTools !== undefined && group.disabledTools.length === 0)
-        delete group.disabledTools;
+      if (group !== target && group.disabledTools) {
+        group.disabledTools = group.disabledTools.filter((name) => name !== toolName);
+        if (!group.disabledTools.length) delete group.disabledTools;
+      }
     }
   }
-  if (targetGroupId === undefined) return next;
-  const target = scheme.groups.find((group) => group.id === targetGroupId);
-  if (target === undefined) return next;
+  if (!target) return next;
   const insertion =
     index === undefined || index < 0 || index > target.toolNames.length
       ? target.toolNames.length
@@ -306,9 +350,9 @@ export function applyGeneratedScheme(
   const next = cloneConfig(draft);
   const scheme = next.schemes.find((item) => item.id === schemeId);
   if (scheme === undefined) return next;
-  if (generated.title !== undefined && generated.title.trim().length > 0)
+  if (options.replaceExisting && generated.title !== undefined && generated.title.trim().length > 0)
     scheme.title = generated.title.trim();
-  if (generated.description !== undefined) {
+  if (options.replaceExisting && generated.description !== undefined) {
     const description = generated.description.trim();
     if (description.length === 0) delete scheme.description;
     else scheme.description = description;
@@ -345,11 +389,14 @@ export function applyGeneratedScheme(
     });
     existingIds.add(groups[groups.length - 1].id);
   }
+  if (groups.length === (options.replaceExisting ? 0 : scheme.groups.length)) return draft;
   scheme.groups = groups;
   return next;
 }
 
 export interface DraftIssue {
+  schemeId?: string;
+  groupId?: string;
   path: string;
   message: string;
 }
@@ -455,39 +502,62 @@ export function validateDraft(
   const schemeTitles = new Set<string>();
   for (const scheme of draft.schemes) {
     if (schemeIds.has(scheme.id))
-      issues.push({ path: `scheme:${scheme.id}`, message: "duplicate scheme id" });
+      issues.push({
+        schemeId: scheme.id,
+        path: `scheme:${scheme.id}`,
+        message: "duplicate scheme id",
+      });
     schemeIds.add(scheme.id);
     const titleKey = scheme.title.trim().toLowerCase();
     if (titleKey.length === 0)
-      issues.push({ path: `scheme:${scheme.id}:title`, message: "scheme title is required" });
+      issues.push({
+        schemeId: scheme.id,
+        path: `scheme:${scheme.id}:title`,
+        message: "scheme title is required",
+      });
     if (schemeTitles.has(titleKey))
-      issues.push({ path: `scheme:${scheme.id}:title`, message: "duplicate scheme title" });
+      issues.push({
+        schemeId: scheme.id,
+        path: `scheme:${scheme.id}:title`,
+        message: "duplicate scheme title",
+      });
     schemeTitles.add(titleKey);
     const groupIds = new Set<string>();
     const groupTitles = new Set<string>();
     const assigned = new Map<string, string>();
     for (const group of scheme.groups) {
+      const location = { schemeId: scheme.id, groupId: group.id };
       if (groupIds.has(group.id))
-        issues.push({ path: `group:${group.id}`, message: "duplicate group id" });
+        issues.push({ ...location, path: `group:${group.id}`, message: "duplicate group id" });
       groupIds.add(group.id);
       const groupTitleKey = group.title.trim().toLowerCase();
       if (groupTitleKey.length === 0)
-        issues.push({ path: `group:${group.id}:title`, message: "group title is required" });
+        issues.push({
+          ...location,
+          path: `group:${group.id}:title`,
+          message: "group title is required",
+        });
       if (groupTitles.has(groupTitleKey))
-        issues.push({ path: `group:${group.id}:title`, message: "duplicate group title" });
+        issues.push({
+          ...location,
+          path: `group:${group.id}:title`,
+          message: "duplicate group title",
+        });
       groupTitles.add(groupTitleKey);
       if ((group.description ?? "").trim().length === 0)
         issues.push({
+          ...location,
           path: `group:${group.id}:description`,
           message: "group description is required",
         });
       if (group.toolNames.length === 0) {
-        issues.push({ path: `group:${group.id}`, message: "group has no tools" });
+        issues.push({ ...location, path: `group:${group.id}`, message: "group has no tools" });
       }
       for (const toolName of group.toolNames) {
         const previous = assigned.get(toolName);
         if (previous !== undefined) {
           issues.push({
+            ...location,
             path: `group:${group.id}`,
             message: `tool "${toolName}" is already in group "${previous}"`,
           });
@@ -495,12 +565,17 @@ export function validateDraft(
           assigned.set(toolName, group.title);
         }
         if (knownTools !== undefined && !knownTools.has(toolName)) {
-          issues.push({ path: `group:${group.id}`, message: `unknown tool "${toolName}"` });
+          issues.push({
+            ...location,
+            path: `group:${group.id}`,
+            message: `unknown tool "${toolName}"`,
+          });
         }
       }
       for (const disabled of group.disabledTools ?? []) {
         if (!group.toolNames.includes(disabled)) {
           issues.push({
+            ...location,
             path: `group:${group.id}`,
             message: `disabled tool "${disabled}" does not belong to this group`,
           });

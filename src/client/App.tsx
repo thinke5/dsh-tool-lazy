@@ -17,6 +17,8 @@ import {
 import type { GeneratedScheme, HeatSourceChoice, Issue, SuggestTool } from "./api.js";
 import type { HeatRange, HeatSummary } from "../heat.js";
 import type { GroupLoading, ToolGroup, ToolLazyConfig, ToolScheme } from "../schema.js";
+import { MAX_DESCRIPTION, MAX_GROUP_TITLE, MAX_SCHEME_TITLE } from "../schema.js";
+import { Settings, PromptSections } from "./Settings.js";
 import { getActiveLocale, promptLocale, subscribeLocale, tr } from "./i18n.js";
 import type { LocaleKey } from "./i18n.js";
 import {
@@ -25,6 +27,7 @@ import {
   addToolToGroup,
   applyGeneratedScheme,
   bindingOf,
+  presetChoices,
   encodeDrag,
   groupedTools,
   loadDraft,
@@ -40,7 +43,7 @@ import {
   updateScheme,
   validateDraft,
 } from "./model.js";
-import type { DragPayload, PresetInfo, SnapshotData } from "./model.js";
+import type { DraftIssue, DragPayload, PresetInfo, SnapshotData } from "./model.js";
 
 const DRAG_MIME = "application/x-tool-lazy";
 
@@ -146,18 +149,20 @@ export function App() {
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string>();
-  const [dirty, setDirty] = useState(false);
+  const [invalidLimit, setInvalidLimit] = useState<string>();
+  const dirty =
+    invalidLimit !== undefined ||
+    (draft !== undefined && JSON.stringify(draft) !== JSON.stringify(snapshot?.config));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<SaveError>();
   const [notice, setNotice] = useState<Notice>();
   const [editorSchemeId, setEditorSchemeId] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
-  const [descInvalid, setDescInvalid] = useState<Set<string>>(new Set());
-  const [editorError, setEditorError] = useState<string>();
+  const [showErrors, setShowErrors] = useState(false);
+  const [onlyLoose, setOnlyLoose] = useState(false);
   const [editorNotice, setEditorNotice] = useState<string>();
   const [toolQuery, setToolQuery] = useState("");
-  const [pendingGroupFocus, setPendingGroupFocus] = useState<string>();
-  const [pendingDescFocus, setPendingDescFocus] = useState<string>();
+  const [focusTarget, setFocusTarget] = useState<{ groupId?: string; field: string }>();
   const [confirmState, setConfirmState] = useState<ConfirmState>();
   const [hoverGroupId, setHoverGroupId] = useState<string>();
   const [reorderHover, setReorderHover] = useState<{
@@ -179,31 +184,35 @@ export function App() {
   const draftRef = useRef<ToolLazyConfig | undefined>(undefined);
   const editorRef = useRef<HTMLDialogElement>(null);
   const confirmRef = useRef<HTMLDialogElement>(null);
+  const editorVersion = useRef(0);
+  const loadVersion = useRef(0);
+  const editorStart = useRef<ToolLazyConfig | undefined>(undefined);
   draftRef.current = draft;
 
   const load = useCallback(async () => {
+    const version = ++loadVersion.current;
     setLoading(true);
     setLoadError(undefined);
     try {
       const snap = await fetchSnapshot();
+      if (version !== loadVersion.current) return;
       const loaded = loadDraft(snap);
       setSnapshot(snap);
       setDraft(loaded.draft);
       setRevision(loaded.revision);
-      setDirty(false);
+      setInvalidLimit(undefined);
       setSaveError(undefined);
       setNotice(undefined);
       setAi(undefined);
       setGroupAi(undefined);
       setEditorSchemeId(null);
       setExpandedGroups(new Set());
-      setDescInvalid(new Set());
-      setEditorError(undefined);
+      setShowErrors(false);
       setEditorNotice(undefined);
     } catch (error) {
-      setLoadError(messageOf(error));
+      if (version === loadVersion.current) setLoadError(messageOf(error));
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, []);
 
@@ -211,11 +220,7 @@ export function App() {
     void load();
   }, [load]);
 
-  const presetOptions = useMemo<PresetInfo[]>(() => {
-    if (snapshot === undefined) return [];
-    if (snapshot.presets.length > 0) return snapshot.presets;
-    return Object.keys(snapshot.config.presets).map((id) => ({ id, title: id }));
-  }, [snapshot]);
+  const presetOptions = useMemo(() => (snapshot ? presetChoices(snapshot) : []), [snapshot]);
 
   const toolInfo = useMemo(() => {
     const map = new Map<string, string | undefined>();
@@ -290,28 +295,24 @@ export function App() {
   }, [confirmState]);
 
   useEffect(() => {
-    if (pendingGroupFocus === undefined) return;
-    const node = document.querySelector(`[data-group-id="${pendingGroupFocus}"] .tl_group_title`);
-    if (node instanceof HTMLInputElement) {
-      node.focus();
-      node.select();
-    }
-    setPendingGroupFocus(undefined);
-  }, [pendingGroupFocus, draft]);
-
-  useEffect(() => {
-    if (pendingDescFocus === undefined) return;
-    const node = document.querySelector(`[data-group-desc="${pendingDescFocus}"]`);
-    if (node instanceof HTMLInputElement) {
-      node.focus();
-      node.scrollIntoView({ block: "center" });
-    }
-    setPendingDescFocus(undefined);
-  }, [pendingDescFocus, draft]);
+    const dialog = editorRef.current;
+    if (!focusTarget || !dialog?.open) return;
+    const { groupId, field } = focusTarget;
+    const container =
+      groupId === undefined
+        ? dialog
+        : dialog.querySelector(`[data-group-id="${CSS.escape(groupId)}"]`);
+    const node = container?.querySelector<HTMLElement>(field);
+    node?.focus();
+    node?.scrollIntoView({ block: "nearest" });
+    if (node instanceof HTMLInputElement && field === ".tl_group_title") node.select();
+    setFocusTarget(undefined);
+  }, [focusTarget]);
 
   const mark = (next: ToolLazyConfig): void => {
     setDraft(next);
-    setDirty(true);
+    draftRef.current = next;
+    setEditorNotice(undefined);
     setNotice(undefined);
     setSaveError(undefined);
   };
@@ -343,25 +344,44 @@ export function App() {
   const issues = validateDraft(draft, knownSet.size === 0 ? undefined : knownSet);
   const heatMap = new Map((heat?.entries ?? []).map((entry) => [entry.name, entry]));
   const totalCalls = (heat?.entries ?? []).reduce((sum, entry) => sum + entry.n, 0);
-  const generation = snapshot.generation?.default;
+  const busy = saving || loading;
+  const canSave = !busy && dirty && !issues.length && invalidLimit === undefined;
   const editorScheme = editorSchemeId === null ? undefined : schemeById(draft, editorSchemeId);
   const editorStats = schemeStats(editorScheme, knownSet);
   const editorGroupedMap = groupedTools(editorScheme);
+  const editorIssues = issues.filter((issue) => issue.schemeId === editorSchemeId);
+  const firstIssue = showErrors ? editorIssues[0] : undefined;
+  const query = toolQuery.trim().toLowerCase();
+  const visibleTools = editorScheme
+    ? allToolNames.filter(
+        (name) =>
+          (!onlyLoose || !editorGroupedMap.has(name)) &&
+          (!query ||
+            name.toLowerCase().includes(query) ||
+            (toolInfo.get(name) ?? "").toLowerCase().includes(query)),
+      )
+    : [];
+  const groupNames = new Map(
+    editorScheme?.groups.map((g) => [g.id, g.title.trim() || tr("groupNamePlaceholder")]),
+  );
+  const canAppend = ai?.preview?.groups.some((group) =>
+    group.toolNames.some((name) => !editorGroupedMap.has(name)),
+  );
 
   const save = async (): Promise<void> => {
-    if (saving || issues.length > 0 || !dirty) return;
+    if (!canSave) return;
     setSaving(true);
     setSaveError(undefined);
     setNotice(undefined);
     try {
       const saved = await saveConfig(revision, draft);
       setRevision(saved.revision);
-      setDraft(loadDraft({ config: saved.config, revision: saved.revision }).draft);
-      setDirty(false);
+      setDraft(loadDraft(saved).draft);
+      setSnapshot({ ...snapshot, ...saved });
       setNotice({ key: "saved" });
       try {
         const snap = await fetchSnapshot();
-        setSnapshot(snap);
+        setSnapshot({ ...snap, ...saved });
       } catch {
         // The saved draft stays usable even when the follow-up refresh fails.
       }
@@ -383,6 +403,7 @@ export function App() {
   };
 
   const requestReload = (): void => {
+    if (busy) return;
     if (!dirty) {
       void load();
       return;
@@ -411,13 +432,16 @@ export function App() {
     openEditor(added.schemeId);
   };
 
-  function openEditor(schemeId: string): void {
-    setAi((current) => (current?.targetSchemeId === schemeId ? current : undefined));
-    setEditorError(undefined);
+  function openEditor(schemeId: string, groupId?: string): void {
+    editorVersion.current++;
+    editorStart.current = draft;
+    setAi(undefined);
+    setShowErrors(false);
+    setOnlyLoose(false);
     setEditorNotice(undefined);
-    setDescInvalid(new Set());
     setToolQuery("");
-    setExpandedGroups(new Set());
+    setExpandedGroups(new Set(groupId === undefined ? [] : [schemeId + ":" + groupId]));
+    if (groupId !== undefined) setFocusTarget({ groupId, field: ".tl_group_title" });
     setGroupAi(undefined);
     setHoverGroupId(undefined);
     setHoverTool(undefined);
@@ -426,35 +450,47 @@ export function App() {
     setEditorSchemeId(schemeId);
   }
 
-  function requestCloseEditor(): void {
-    const current = draftRef.current;
-    if (current === undefined || editorSchemeId === null) {
-      setEditorSchemeId(null);
+  function revealIssue(issue: DraftIssue): void {
+    if (!issue.schemeId) return;
+    if (editorSchemeId !== issue.schemeId) openEditor(issue.schemeId, issue.groupId);
+    else if (issue.groupId) {
+      const key = issue.schemeId + ":" + issue.groupId;
+      setExpandedGroups((current) => new Set(current).add(key));
+    }
+    setShowErrors(true);
+    const field = !issue.groupId
+      ? ".tl_title_input"
+      : issue.message === "group description is required"
+        ? ".tl_group_desc"
+        : issue.message === "group has no tools"
+          ? ".tl_add_row select"
+          : ".tl_group_title";
+    setFocusTarget({ groupId: issue.groupId, field });
+  }
+
+  function finishEditor(): void {
+    if (editorIssues.length) {
+      revealIssue(editorIssues[0]);
       return;
     }
-    const scheme = schemeById(current, editorSchemeId);
-    if (scheme === undefined) {
-      setEditorSchemeId(null);
-      return;
-    }
-    const missing = scheme.groups.filter((group) => (group.description ?? "").trim().length === 0);
-    if (missing.length > 0) {
-      setExpandedGroups((current) => {
-        const next = new Set(current);
-        for (const group of missing) next.add(scheme.id + ":" + group.id);
-        return next;
-      });
-      setDescInvalid(new Set(missing.map((group) => group.id)));
-      const first = missing[0];
-      if (first !== undefined) {
-        setEditorError(
-          tr("editorDescRequired", { title: first.title.trim() || tr("groupNamePlaceholder") }),
-        );
-        setPendingDescFocus(first.id);
-      }
-      return;
-    }
+    editorVersion.current++;
     setEditorSchemeId(null);
+  }
+
+  function cancelEditor(): void {
+    const start = editorStart.current;
+    const close = () => {
+      editorVersion.current++;
+      if (start) mark(start);
+      setEditorSchemeId(null);
+    };
+    if (JSON.stringify(start) === JSON.stringify(draft)) close();
+    else
+      setConfirmState({
+        titleKey: "discardEdit",
+        messageKey: "discardEditConfirm",
+        onConfirm: close,
+      });
   }
 
   const createGroup = (): void => {
@@ -474,9 +510,7 @@ export function App() {
       next.add(editorScheme.id + ":" + added.groupId);
       return next;
     });
-    setPendingGroupFocus(added.groupId);
-    setDescInvalid(new Set());
-    setEditorError(undefined);
+    setFocusTarget({ groupId: added.groupId, field: ".tl_group_title" });
   };
 
   const askDeleteScheme = (scheme: ToolScheme): void => {
@@ -531,6 +565,7 @@ export function App() {
       return;
     }
     if (ai?.loading === true) return;
+    const version = editorVersion.current;
     setAi({ loading: true, targetSchemeId: scheme.id });
     try {
       const existing = {
@@ -539,6 +574,7 @@ export function App() {
         groups: scheme.groups,
       };
       const preview = await suggestScheme(tools, existing, { locale: promptLocale() });
+      if (version !== editorVersion.current) return;
       setAi({
         loading: false,
         targetSchemeId: scheme.id,
@@ -547,6 +583,7 @@ export function App() {
         noteAll: groupedNames.length === 0,
       });
     } catch (error) {
+      if (version !== editorVersion.current) return;
       setAi({ loading: false, targetSchemeId: scheme.id, error: aiErrorText(error) });
     }
   };
@@ -555,10 +592,26 @@ export function App() {
     if (editorScheme === undefined) return;
     const preview = ai?.preview;
     if (preview === undefined) return;
-    mark(applyGeneratedScheme(draft, editorScheme.id, preview, { replaceExisting }));
-    setExpandedGroups(new Set());
-    setAi(undefined);
-    setEditorNotice(tr(preview.groups.length === 0 ? "aiEmptyGroups" : "aiApplied"));
+    const next = applyGeneratedScheme(draft, editorScheme.id, preview, { replaceExisting });
+    if (next === draft) {
+      setEditorNotice(tr("aiEmptyGroups"));
+      return;
+    }
+    const apply = () => {
+      editorVersion.current++;
+      mark(next);
+      setExpandedGroups(new Set());
+      setAi(undefined);
+      setGroupAi(undefined);
+      setEditorNotice(tr("aiApplied"));
+    };
+    if (replaceExisting && editorScheme.groups.length) {
+      setConfirmState({
+        titleKey: "aiApplyReplace",
+        messageKey: "replaceConfirm",
+        onConfirm: apply,
+      });
+    } else apply();
   };
 
   const renameGroup = async (scheme: ToolScheme, group: ToolGroup): Promise<void> => {
@@ -576,20 +629,20 @@ export function App() {
       return;
     }
     if (groupAi?.loading === true) return;
+    const version = editorVersion.current;
     setGroupAi({ schemeId: scheme.id, groupId: group.id, loading: true });
     try {
       const info = await suggestGroup(tools, { locale: promptLocale() });
+      if (editorVersion.current !== version) return;
       const current = draftRef.current;
-      if (current !== undefined) {
-        const withTitle = updateGroup(current, scheme.id, group.id, { title: info.title });
-        mark(
-          info.description === undefined
-            ? withTitle
-            : updateGroup(withTitle, scheme.id, group.id, { description: info.description }),
-        );
-      }
+      const latest =
+        current && schemeById(current, scheme.id)?.groups.find((g) => g.id === group.id);
+      if (current && latest && JSON.stringify(latest) === JSON.stringify(group)) {
+        mark(updateGroup(current, scheme.id, group.id, info));
+      } else if (latest) setEditorNotice(tr("aiSkipped"));
       setGroupAi({ schemeId: scheme.id, groupId: group.id, loading: false });
     } catch (error) {
+      if (editorVersion.current !== version) return;
       setGroupAi({
         schemeId: scheme.id,
         groupId: group.id,
@@ -726,11 +779,9 @@ export function App() {
         <div className="tl_scheme_head">
           <div className="tl_scheme_title_wrap">
             <h3 className="tl_scheme_title">{title}</h3>
-            <p className="tl_scheme_desc">
-              {scheme.description !== undefined && scheme.description.trim().length > 0
-                ? scheme.description
-                : tr("noDescription")}
-            </p>
+            {scheme.description?.trim() ? (
+              <p className="tl_scheme_desc">{scheme.description}</p>
+            ) : null}
           </div>
           <div className="tl_card_actions">
             <button
@@ -744,6 +795,7 @@ export function App() {
             <button
               type="button"
               className="tl_btn tl_small tl_danger"
+              aria-label={tr("delete") + " " + title}
               onClick={() => askDeleteScheme(scheme)}
             >
               {tr("delete")}
@@ -753,12 +805,16 @@ export function App() {
         {scheme.groups.length > 0 ? (
           <div className="tl_group_chips">
             {scheme.groups.map((group) => (
-              <span
+              <button
+                type="button"
+                onClick={() => openEditor(scheme.id, group.id)}
                 key={group.id}
                 className="tl_group_chip"
                 data-loading={group.loading}
-                title={tr("groupLoadingAria", {
-                  title: group.title.trim() || tr("groupNamePlaceholder"),
+                title={loadingHint(group.loading)}
+                aria-label={tr("editGroup", {
+                  title: group.title,
+                  mode: loadingLabel(group.loading),
                 })}
               >
                 <span className="tl_dot" />
@@ -766,7 +822,7 @@ export function App() {
                   {group.title.trim() || tr("groupNamePlaceholder")}
                 </span>
                 <span className="tl_chip_count">{group.toolNames.length}</span>
-              </span>
+              </button>
             ))}
           </div>
         ) : (
@@ -803,37 +859,19 @@ export function App() {
             ))}
           </div>
           <div className="tl_summary_legend">
-            {stats.always > 0 ? (
-              <span title={loadingHint("always")}>
-                <i data-seg="always" />
-                {tr("legendAlways", { count: stats.always })}
+            {segments.map((segment) => (
+              <span
+                key={segment.key}
+                title={
+                  segment.key === "always" || segment.key === "ondemand" || segment.key === "off"
+                    ? loadingHint(segment.key)
+                    : undefined
+                }
+              >
+                <i data-seg={segment.key} />
+                {segment.title}
               </span>
-            ) : null}
-            {stats.ondemand > 0 ? (
-              <span title={loadingHint("ondemand")}>
-                <i data-seg="ondemand" />
-                {tr("legendOndemand", { count: stats.ondemand })}
-              </span>
-            ) : null}
-            {stats.loose > 0 ? (
-              <span>
-                <i data-seg="loose" />
-                {tr("legendLoose", { count: stats.loose })}
-              </span>
-            ) : null}
-            {stats.off > 0 ? (
-              <span title={loadingHint("off")}>
-                <i data-seg="off" />
-                {tr("legendOff", { count: stats.off })}
-              </span>
-            ) : null}
-            {stats.groupDisabled > 0 ? (
-              <span>
-                <i data-seg="gd" />
-                {tr("legendGroupDisabled", { count: stats.groupDisabled })}
-              </span>
-            ) : null}
-            {scheme.groups.length === 0 ? <span>{tr("schemeNoGroups")}</span> : null}
+            ))}
           </div>
         </div>
         <div className="tl_scheme_foot">
@@ -859,7 +897,10 @@ export function App() {
     const key = scheme.id + ":" + group.id;
     const collapsed = !expandedGroups.has(key);
     const groupTitle = group.title.trim() || tr("groupNamePlaceholder");
-    const invalid = descInvalid.has(group.id);
+    const groupIssues = showErrors
+      ? editorIssues.filter((issue) => issue.groupId === group.id)
+      : [];
+    const invalid = groupIssues.some((issue) => issue.message === "group description is required");
     const otherGroups = scheme.groups.filter((item) => item.id !== group.id);
     const availableForAdd = allToolNames.filter((name) => !group.toolNames.includes(name));
     const rowKeyBase = scheme.id + ":" + group.id + ":";
@@ -935,6 +976,8 @@ export function App() {
             {collapsed ? "▸" : "▾"}
           </button>
           <input
+            maxLength={MAX_GROUP_TITLE}
+            aria-invalid={groupIssues.some((issue) => issue.path.endsWith(":title"))}
             className="tl_input tl_group_title"
             value={group.title}
             placeholder={tr("groupNamePlaceholder")}
@@ -973,7 +1016,7 @@ export function App() {
               type="button"
               className="tl_btn tl_small"
               title={tr("aiDescribeGroupHint")}
-              disabled={groupAi?.loading === true && groupAi.groupId === group.id}
+              disabled={groupAi?.loading === true || !group.toolNames.length}
               onClick={() => void renameGroup(scheme, group)}
             >
               {groupAi?.loading === true && groupAi.groupId === group.id
@@ -992,44 +1035,33 @@ export function App() {
         </div>
         {collapsed ? null : (
           <div className="tl_group_body">
-            <input
-              className={"tl_input tl_group_desc" + (invalid ? " tl_invalid" : "")}
-              data-group-desc={group.id}
-              value={group.description ?? ""}
-              placeholder={tr("groupDescriptionPlaceholder")}
-              aria-label={tr("groupDescriptionLabel")}
-              aria-invalid={invalid}
-              onChange={(event) => {
-                if (event.target.value.trim().length > 0 && descInvalid.has(group.id)) {
-                  setDescInvalid((current) => {
-                    const next = new Set(current);
-                    next.delete(group.id);
-                    return next;
-                  });
-                  if (editorError !== undefined) setEditorError(undefined);
-                }
-                mark(updateGroup(draft, scheme.id, group.id, { description: event.target.value }));
-              }}
+            <label className="tl_field">
+              <span>{tr("groupDescriptionPlaceholder")}</span>
+              <input
+                className={"tl_input tl_group_desc" + (invalid ? " tl_invalid" : "")}
+                required
+                maxLength={MAX_DESCRIPTION}
+                data-group-desc={group.id}
+                value={group.description ?? ""}
+                placeholder={tr("groupDescriptionPlaceholder")}
+                aria-label={tr("groupDescriptionLabel")}
+                aria-invalid={invalid}
+                onChange={(event) => {
+                  mark(
+                    updateGroup(draft, scheme.id, group.id, { description: event.target.value }),
+                  );
+                }}
+              />
+            </label>
+            <PromptSections
+              group={group}
+              onChange={(promptSections) =>
+                mark(updateGroup(draft, scheme.id, group.id, { promptSections }))
+              }
             />
-            <input
-              className="tl_input tl_group_desc tl_group_sections"
-              data-group-sections={group.id}
-              value={(group.promptSections ?? []).join(", ")}
-              placeholder={tr("groupPromptSectionsPlaceholder")}
-              aria-label={tr("groupPromptSectionsLabel")}
-              aria-describedby={rowKeyBase + "sections-hint"}
-              onChange={(event) => {
-                const raw = event.target.value;
-                const next = raw
-                  .split(",")
-                  .map((name) => name.trim())
-                  .filter((name, index, all) => name.length > 0 && all.indexOf(name) === index);
-                mark(updateGroup(draft, scheme.id, group.id, { promptSections: next }));
-              }}
-            />
-            <div className="tl_hint" id={rowKeyBase + "sections-hint"}>
-              {tr("groupPromptSectionsHint")}
-            </div>
+            {groupIssues.length ? (
+              <div className="tl_editor_error">{groupIssues.map(issueText).join(" · ")}</div>
+            ) : null}
             {groupAi?.schemeId === scheme.id &&
             groupAi.groupId === group.id &&
             groupAi.error !== undefined ? (
@@ -1119,6 +1151,9 @@ export function App() {
                       <button
                         type="button"
                         className="tl_btn tl_small"
+                        aria-label={
+                          tr(disabledInGroup ? "enableInGroup" : "disableInGroup") + " " + toolName
+                        }
                         onClick={() =>
                           mark(toggleGroupToolDisabled(draft, scheme.id, group.id, toolName))
                         }
@@ -1128,6 +1163,7 @@ export function App() {
                       <button
                         type="button"
                         className="tl_btn tl_small tl_danger"
+                        aria-label={tr("removeFromGroup") + " " + toolName}
                         onClick={() => mark(moveTool(draft, scheme.id, toolName, undefined))}
                       >
                         {tr("removeFromGroup")}
@@ -1174,6 +1210,12 @@ export function App() {
                 {availableForAdd.map((name) => (
                   <option key={name} value={name}>
                     {name}
+                    {editorGroupedMap.has(name)
+                      ? " — " +
+                        tr("moveFrom", {
+                          title: groupNames.get(editorGroupedMap.get(name)?.groupId ?? "") ?? "",
+                        })
+                      : ""}
                   </option>
                 ))}
               </select>
@@ -1196,9 +1238,20 @@ export function App() {
       >
         <div className="tl_preset_top">
           <span className="tl_preset_name">{preset.title}</span>
+          {bound && binding.schemeId ? (
+            <button
+              className="tl_text_btn"
+              type="button"
+              aria-label={tr("editSchemeAria", { title: preset.title })}
+              onClick={() => {
+                if (binding.schemeId) openEditor(binding.schemeId);
+              }}
+            >
+              {tr("edit")}
+            </button>
+          ) : null}
         </div>
         <label className="tl_bind_label">
-          <span>{tr("presetScheme")}</span>
           <select
             className="tl_select"
             aria-label={tr("presetScheme") + " · " + preset.title}
@@ -1209,6 +1262,11 @@ export function App() {
             }}
           >
             <option value="">{tr("presetSchemeUnbound")}</option>
+            {!bound && binding.schemeId ? (
+              <option value={binding.schemeId}>
+                {tr("issueSchemeMissing", { id: binding.schemeId })}
+              </option>
+            ) : null}
             {draft.schemes.map((item) => (
               <option key={item.id} value={item.id}>
                 {schemeTitleOf(item)}
@@ -1228,25 +1286,35 @@ export function App() {
           <p className="tl_muted">{tr("subtitle")}</p>
         </div>
         <div className="tl_actions">
-          {dirty ? <span className="tl_unsaved">{tr("unsaved")}</span> : null}
-          <button type="button" className="tl_btn" disabled={saving} onClick={requestReload}>
+          <span role="status" className={dirty ? "tl_unsaved" : "tl_hint"}>
+            {loading
+              ? tr("loadingData")
+              : dirty
+                ? tr("unsaved")
+                : notice
+                  ? tr(notice.key, notice.params)
+                  : ""}
+          </span>
+          <button type="button" className="tl_btn" disabled={busy} onClick={requestReload}>
             {tr("reload")}
           </button>
           <button
             type="button"
             className="tl_btn tl_primary"
-            disabled={saving || !dirty || issues.length > 0}
+            disabled={!canSave}
             onClick={() => void save()}
           >
             {saving ? tr("saving") : tr("save")}
           </button>
         </div>
       </header>
-      {notice !== undefined ? (
-        <div className="tl_banner tl_ok">{tr(notice.key, notice.params)}</div>
+      {loadError ? (
+        <div role="alert" className="tl_banner tl_error">
+          {tr("loadFailed")}: {loadError}
+        </div>
       ) : null}
       {saveError !== undefined ? (
-        <div className="tl_banner tl_error">
+        <div role="alert" className="tl_banner tl_error">
           {saveError.kind === "conflict"
             ? tr("conflict", { revision: saveError.revision ?? revision })
             : saveError.kind === "other"
@@ -1254,7 +1322,12 @@ export function App() {
               : tr("issues")}
           {saveError.kind === "conflict" ? (
             <div className="tl_banner_actions">
-              <button type="button" className="tl_btn tl_small" onClick={() => void load()}>
+              <button
+                type="button"
+                className="tl_btn tl_small"
+                disabled={busy}
+                onClick={requestReload}
+              >
                 {tr("reloadNow")}
               </button>
             </div>
@@ -1272,47 +1345,87 @@ export function App() {
         <div className="tl_banner tl_warn">
           {tr("issues")}
           <ul className="tl_issues">
-            {issues.map((issue, index) => (
-              <li key={issue.path + ":" + String(index)}>{issueText(issue)}</li>
-            ))}
+            {issues.map((issue, index) => {
+              const scheme = schemeById(draft, issue.schemeId);
+              const group = scheme?.groups.find((item) => item.id === issue.groupId);
+              return (
+                <li key={issue.path + ":" + String(index)}>
+                  {scheme ? (
+                    <button
+                      type="button"
+                      className="tl_text_btn"
+                      disabled={busy}
+                      onClick={() => revealIssue(issue)}
+                    >
+                      {schemeTitleOf(scheme)}
+                      {group
+                        ? " / " + (group.title.trim() || tr("groupNamePlaceholder"))
+                        : ""}:{" "}
+                      {issueText(issue)}
+                    </button>
+                  ) : (
+                    issue.path.replace(/^preset:/, "") + ": " + issueText(issue)
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </div>
       ) : null}
-      <div className="tl_layout">
-        <aside className="tl_panel tl_presets_panel" aria-labelledby="tl-presets-title">
-          <div className="tl_panel_head">
-            <h3 id="tl-presets-title">{tr("presets")}</h3>
-            <span className="tl_hint">{tr("presetsDefaultOn")}</span>
-          </div>
-          {presetOptions.length === 0 ? (
-            <div className="tl_banner tl_warn">{tr("noPresets")}</div>
-          ) : (
-            <ul className="tl_preset_list">{presetOptions.map(renderPresetCard)}</ul>
-          )}
-          <p className="tl_panel_note">{tr("presetNote")}</p>
-        </aside>
-        <main className="tl_panel tl_schemes_panel" aria-labelledby="tl-schemes-title">
-          <div className="tl_panel_head">
-            <div className="tl_panel_title">
-              <h3 id="tl-schemes-title">{tr("schemes")}</h3>
-              <span className="tl_hint">{tr("schemesCount", { count: draft.schemes.length })}</span>
+      <fieldset className="tl_workspace" disabled={busy}>
+        <Settings
+          draft={draft}
+          defaults={snapshot.generation}
+          invalidLimit={invalidLimit}
+          onInvalidLimit={setInvalidLimit}
+          onChange={mark}
+        />
+        <div className="tl_layout">
+          <aside className="tl_panel tl_presets_panel" aria-labelledby="tl-presets-title">
+            <div className="tl_panel_head">
+              <h3 id="tl-presets-title">{tr("presets")}</h3>
+              <span className="tl_hint">
+                {tr("boundCount", {
+                  count: presetOptions.filter((p) =>
+                    schemeById(draft, bindingOf(draft, p.id).schemeId),
+                  ).length,
+                  total: presetOptions.length,
+                })}
+              </span>
             </div>
-            <button type="button" className="tl_btn tl_primary" onClick={createScheme}>
-              {tr("newScheme")}
-            </button>
-          </div>
-          {draft.schemes.length === 0 ? (
-            <div className="tl_empty_state">
-              <p>{tr("noSchemes")}</p>
-              <button type="button" className="tl_btn tl_primary" onClick={createScheme}>
-                {tr("newFirstScheme")}
-              </button>
+            {presetOptions.length === 0 ? (
+              <div className="tl_banner tl_warn">{tr("noPresets")}</div>
+            ) : (
+              <ul className="tl_preset_list">{presetOptions.map(renderPresetCard)}</ul>
+            )}
+          </aside>
+          <main className="tl_panel tl_schemes_panel" aria-labelledby="tl-schemes-title">
+            <div className="tl_panel_head">
+              <div className="tl_panel_title">
+                <h3 id="tl-schemes-title">{tr("schemes")}</h3>
+                <span className="tl_hint">
+                  {tr("schemesCount", { count: draft.schemes.length })}
+                </span>
+              </div>
+              {draft.schemes.length ? (
+                <button type="button" className="tl_btn" onClick={createScheme}>
+                  {tr("newScheme")}
+                </button>
+              ) : null}
             </div>
-          ) : (
-            <div className="tl_scheme_grid">{draft.schemes.map(renderSchemeCard)}</div>
-          )}
-        </main>
-      </div>
+            {draft.schemes.length === 0 ? (
+              <div className="tl_empty_state">
+                <p>{tr("noSchemes")}</p>
+                <button type="button" className="tl_btn tl_primary" onClick={createScheme}>
+                  {tr("newFirstScheme")}
+                </button>
+              </div>
+            ) : (
+              <div className="tl_scheme_grid">{draft.schemes.map(renderSchemeCard)}</div>
+            )}
+          </main>
+        </div>
+      </fieldset>
       <details className="tl_panel tl_heat_panel">
         <summary>
           {tr("heatTitle")}
@@ -1353,13 +1466,6 @@ export function App() {
             >
               {tr("heatRefresh")}
             </button>
-            {generation !== undefined ? (
-              <span className="tl_hint">
-                {tr("aiModelLine", { provider: generation.provider, model: generation.model })}
-              </span>
-            ) : (
-              <span className="tl_hint">{tr("generationModel")}</span>
-            )}
           </div>
           {heatLoading ? <p className="tl_muted">{tr("heatLoading")}</p> : null}
           {heatError !== undefined ? <div className="tl_banner tl_warn">{heatError}</div> : null}
@@ -1399,18 +1505,16 @@ export function App() {
         }
         onCancel={(event) => {
           event.preventDefault();
-          requestCloseEditor();
+          cancelEditor();
         }}
         onClick={(event) => {
-          if (event.target === editorRef.current) requestCloseEditor();
+          if (event.target === editorRef.current) cancelEditor();
         }}
         onClose={() => {
           endDrag();
           setAi(undefined);
           setGroupAi(undefined);
-          setEditorError(undefined);
           setEditorNotice(undefined);
-          setDescInvalid(new Set());
         }}
       >
         {editorScheme === undefined ? null : (
@@ -1419,6 +1523,8 @@ export function App() {
               <div className="tl_editor_meta">
                 <input
                   className="tl_input tl_title_input"
+                  maxLength={MAX_SCHEME_TITLE}
+                  aria-invalid={showErrors && editorIssues.some((issue) => !issue.groupId)}
                   value={editorScheme.title}
                   placeholder={tr("schemeNamePlaceholder")}
                   aria-label={tr("schemeNameLabel")}
@@ -1428,6 +1534,7 @@ export function App() {
                 />
                 <input
                   className="tl_input tl_desc_input"
+                  maxLength={MAX_DESCRIPTION}
                   value={editorScheme.description ?? ""}
                   placeholder={tr("schemeDescPlaceholder")}
                   aria-label={tr("schemeDescLabel")}
@@ -1445,8 +1552,15 @@ export function App() {
                   </span>
                   <span>{tr("editorEffective", { count: editorStats.effective })}</span>
                 </div>
-                {editorError !== undefined ? (
-                  <div className="tl_editor_error">{editorError}</div>
+                {firstIssue ? (
+                  <button
+                    type="button"
+                    className="tl_text_btn tl_editor_error"
+                    onClick={() => revealIssue(firstIssue)}
+                  >
+                    {firstIssue.groupId ? groupNames.get(firstIssue.groupId) + ": " : ""}
+                    {issueText(firstIssue)}
+                  </button>
                 ) : null}
                 {editorNotice !== undefined ? (
                   <div className="tl_editor_notice">{editorNotice}</div>
@@ -1464,17 +1578,11 @@ export function App() {
                     ? tr("aiOrganizeLoading")
                     : tr("aiOrganize")}
                 </button>
-                <button type="button" className="tl_btn tl_primary" onClick={requestCloseEditor}>
-                  {tr("editorDone")}
+                <button type="button" className="tl_btn" onClick={cancelEditor}>
+                  {tr("cancel")}
                 </button>
-                <button
-                  type="button"
-                  className="tl_btn tl_icon_only"
-                  aria-label={tr("editorClose")}
-                  title={tr("editorClose")}
-                  onClick={requestCloseEditor}
-                >
-                  ✕
+                <button type="button" className="tl_btn tl_primary" onClick={finishEditor}>
+                  {tr("editorDone")}
                 </button>
               </div>
             </div>
@@ -1511,6 +1619,7 @@ export function App() {
                       <button
                         type="button"
                         className="tl_btn tl_primary tl_small"
+                        disabled={!ai.preview.groups.some((g) => g.toolNames.length)}
                         onClick={() => applyAi(true)}
                       >
                         {tr("aiApplyReplace")}
@@ -1518,6 +1627,8 @@ export function App() {
                       <button
                         type="button"
                         className="tl_btn tl_small"
+                        disabled={!canAppend}
+                        title={!canAppend ? tr("nothingToAppend") : undefined}
                         onClick={() => applyAi(false)}
                       >
                         {tr("aiApplyAppend")}
@@ -1539,12 +1650,23 @@ export function App() {
                 <div className="tl_col_head">
                   <h3>{tr("groups")}</h3>
                   <div className="tl_col_actions">
-                    <span className="tl_hint">
-                      {tr("groupsHint", {
-                        groups: editorScheme.groups.length,
-                        tools: editorStats.grouped,
-                      })}
-                    </span>
+                    {editorScheme.groups.length ? (
+                      <button
+                        type="button"
+                        className="tl_text_btn"
+                        onClick={() =>
+                          setExpandedGroups(
+                            expandedGroups.size
+                              ? new Set()
+                              : new Set(
+                                  editorScheme.groups.map((g) => editorScheme.id + ":" + g.id),
+                                ),
+                          )
+                        }
+                      >
+                        {tr(expandedGroups.size ? "collapseAll" : "expandAll")}
+                      </button>
+                    ) : null}
                     <button type="button" className="tl_btn tl_small" onClick={createGroup}>
                       {tr("addGroup")}
                     </button>
@@ -1564,24 +1686,26 @@ export function App() {
                     {tr("allTools")}{" "}
                     <span className="tl_count">
                       {tr("allToolsCount", {
-                        filtered: allToolNames.filter((name) => {
-                          const query = toolQuery.trim().toLowerCase();
-                          if (query.length === 0) return true;
-                          return (
-                            name.toLowerCase().includes(query) ||
-                            (toolInfo.get(name) ?? "").toLowerCase().includes(query)
-                          );
-                        }).length,
+                        filtered: visibleTools.length,
                         total: allToolNames.length,
                       })}
                     </span>
                   </h3>
+                  <label className="tl_filter">
+                    <input
+                      type="checkbox"
+                      checked={onlyLoose}
+                      onChange={(event) => setOnlyLoose(event.target.checked)}
+                    />
+                    {tr("onlyLoose")}
+                  </label>
                 </div>
                 <p className="tl_tools_note">{tr("allToolsNote")}</p>
                 {poolHover ? (
                   <p className="tl_tools_note tl_warn_text">{tr("dropRemoveHint")}</p>
                 ) : null}
                 <input
+                  type="search"
                   className="tl_input tl_search"
                   value={toolQuery}
                   placeholder={tr("searchTools")}
@@ -1607,77 +1731,87 @@ export function App() {
                   }}
                   onDrop={(event) => dropOnPool(event, editorScheme)}
                 >
-                  {allToolNames
-                    .filter((name) => {
-                      const query = toolQuery.trim().toLowerCase();
-                      if (query.length === 0) return true;
-                      return (
-                        name.toLowerCase().includes(query) ||
-                        (toolInfo.get(name) ?? "").toLowerCase().includes(query)
-                      );
-                    })
-                    .map((name) => {
-                      const loc = editorGroupedMap.get(name);
-                      const label =
-                        loc === undefined
-                          ? tr("toolUngrouped")
-                          : loc.disabledInGroup
-                            ? tr("toolDisabledBadge")
-                            : loadingLabel(loc.loading);
-                      const groupTitle =
-                        loc === undefined
-                          ? undefined
-                          : editorScheme.groups
-                              .find((group) => group.id === loc.groupId)
-                              ?.title.trim() || tr("groupNamePlaceholder");
-                      return (
-                        <div
-                          key={name}
-                          className={
-                            "tl_tool_mini" + (loc !== undefined ? " tl_tool_mini_grouped" : "")
-                          }
-                          draggable
-                          data-tool={name}
-                          title={
-                            name +
-                            "\n" +
-                            (toolInfo.get(name) ?? "") +
-                            "\n" +
-                            tr("toolCalls", { n: heatMap.get(name)?.n ?? 0 }) +
-                            "\n" +
-                            (loc === undefined
-                              ? tr("toolNotGrouped")
-                              : tr("toolGroupedIn", { group: groupTitle ?? "", loading: label }))
-                          }
-                          onDragStart={(event) =>
-                            startDrag(event, { kind: "tool", toolName: name, fromPool: true })
-                          }
-                          onDragEnd={endDrag}
-                        >
-                          <div className="tl_tool_mini_head">
-                            <span className="tl_tool_name">{name}</span>
-                            <span className="tl_calls">
-                              {tr("calls", { n: heatMap.get(name)?.n ?? 0 })}
-                            </span>
-                            <span
-                              className="tl_mini_state"
-                              data-loading={
-                                loc === undefined
-                                  ? undefined
-                                  : loc.disabledInGroup
-                                    ? "off"
-                                    : loc.loading
-                              }
-                            >
-                              {label}
-                            </span>
-                          </div>
-                          <div className="tl_tool_mini_desc">{toolInfo.get(name) ?? ""}</div>
+                  {visibleTools.map((name) => {
+                    const loc = editorGroupedMap.get(name);
+                    const label =
+                      loc === undefined
+                        ? tr("toolUngrouped")
+                        : loc.disabledInGroup
+                          ? tr("toolDisabledBadge")
+                          : loadingLabel(loc.loading);
+                    const groupTitle = loc && groupNames.get(loc.groupId);
+                    return (
+                      <div
+                        key={name}
+                        className={
+                          "tl_tool_mini" + (loc !== undefined ? " tl_tool_mini_grouped" : "")
+                        }
+                        draggable
+                        data-tool={name}
+                        title={
+                          name +
+                          "\n" +
+                          (toolInfo.get(name) ?? "") +
+                          "\n" +
+                          tr("toolCalls", { n: heatMap.get(name)?.n ?? 0 }) +
+                          "\n" +
+                          (loc === undefined
+                            ? tr("toolNotGrouped")
+                            : tr("toolGroupedIn", { group: groupTitle ?? "", loading: label }))
+                        }
+                        onDragStart={(event) =>
+                          startDrag(event, { kind: "tool", toolName: name, fromPool: true })
+                        }
+                        onDragEnd={endDrag}
+                      >
+                        <div className="tl_tool_mini_head">
+                          <span className="tl_tool_name">{name}</span>
+                          <span className="tl_calls">
+                            {tr("calls", { n: heatMap.get(name)?.n ?? 0 })}
+                          </span>
+                          <span
+                            className="tl_mini_state"
+                            data-loading={
+                              loc === undefined
+                                ? undefined
+                                : loc.disabledInGroup
+                                  ? "off"
+                                  : loc.loading
+                            }
+                          >
+                            {label}
+                          </span>
                         </div>
-                      );
-                    })}
-                  {allToolNames.length === 0 ? (
-                    <div className="tl_empty_hint">{tr("noTools")}</div>
+                        <div className="tl_tool_mini_desc">{toolInfo.get(name) ?? ""}</div>
+                        {editorScheme.groups.length ? (
+                          <select
+                            draggable={false}
+                            className="tl_select tl_compact tl_assign"
+                            aria-label={tr("assignTool", { tool: name })}
+                            value={loc?.groupId ?? ""}
+                            onChange={(e) =>
+                              mark(
+                                moveTool(draft, editorScheme.id, name, e.target.value || undefined),
+                              )
+                            }
+                          >
+                            <option value="">
+                              {loc ? tr("removeFromGroup") : tr("moveToGroup")}
+                            </option>
+                            {editorScheme.groups.map((group) => (
+                              <option key={group.id} value={group.id}>
+                                {groupNames.get(group.id)}
+                              </option>
+                            ))}
+                          </select>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  {!visibleTools.length ? (
+                    <div className="tl_empty_hint" role="status">
+                      {tr(allToolNames.length ? "noMatches" : "noTools")}
+                    </div>
                   ) : null}
                 </div>
               </aside>

@@ -20,6 +20,10 @@ import {
   groupedTools,
   loadDraft,
   moveTool,
+  parsePromptSections,
+  presetChoices,
+  updateGeneration,
+  updateRetention,
   removeGroup,
   removeScheme,
   removeToolsFromGroups,
@@ -37,7 +41,7 @@ import {
   parseContextOverviewResponse,
   rangeStartOf,
 } from "../src/heat.js";
-import { validateConfig } from "../src/schema.js";
+import { normalizeConfig, validateConfig } from "../src/schema.js";
 import type { ToolLazyConfig } from "../src/schema.js";
 
 function configOf(): ToolLazyConfig {
@@ -219,6 +223,81 @@ describe("client draft model", () => {
     expect(addToolToGroup(base, "s1", "g2", "write_file")).toBe(base);
     expect(addToolToGroup(base, "s1", "unknown", "web_search")).toBe(base);
   });
+  it("preserves zero, omitted and invalid retention separately", () => {
+    const base = configOf();
+    const zero = updateRetention(base, "0")!;
+    expect(normalizeConfig(zero).settings).toEqual({ keepAfterCompaction: 0 });
+    const limited = updateRetention(zero, "12")!;
+    expect(limited.settings.keepAfterCompaction).toBe(12);
+    expect(updateRetention(limited, "")?.settings).toEqual({});
+    for (const value of ["-1", "2.5", "1e3", "no", "9007199254740992"])
+      expect(updateRetention(limited, value)).toBeUndefined();
+    expect(base.settings).toEqual({});
+  });
+
+  it("round-trips model overrides without changing other settings or bindings", () => {
+    const base = updateRetention(configOf(), "0")!;
+    const a = updateGeneration(base, "provider", " host ");
+    const b = updateGeneration(a, "model", "chat");
+    const c = updateGeneration(b, "reasoningEffort", "medium");
+    expect(normalizeConfig(c).settings).toEqual({
+      generation: { provider: "host", model: "chat", reasoningEffort: "medium" },
+      keepAfterCompaction: 0,
+    });
+    expect(updateGeneration(a, "provider", " ")).toEqual(base);
+    expect(c.presets).toEqual(base.presets);
+    expect(base.settings.generation).toBeUndefined();
+  });
+
+  it("distinguishes automatic section mapping from opting out and custom names", () => {
+    const names = parsePromptSections(" first, second，first, ,third\nlast ");
+    expect(names).toEqual(["first", "second", "third", "last"]);
+    const custom = updateGroup(configOf(), "s1", "g1", { promptSections: names });
+    const none = updateGroup(custom, "s1", "g1", { promptSections: [] });
+    const auto = updateGroup(none, "s1", "g1", { promptSections: undefined });
+    expect(normalizeConfig(none).schemes[0].groups[0].promptSections).toEqual([]);
+    expect(auto.schemes[0].groups[0]).not.toHaveProperty("promptSections");
+    expect(custom.schemes[0].groups[0].promptSections).toEqual(names);
+  });
+
+  it("preserves disabled state on reorder and ignores missing destinations", () => {
+    const base = configOf();
+    const moved = moveTool(base, "s1", "grep", "g1", 0);
+    expect(moved.schemes[0].groups[0]).toMatchObject({
+      toolNames: ["grep", "read_file"],
+      disabledTools: ["grep"],
+    });
+    expect(moveTool(base, "s1", "grep", "missing")).toBe(base);
+  });
+
+  it("keeps saved presets accessible if only some are currently loaded", () => {
+    const config = configOf();
+    expect(
+      presetChoices({
+        revision: 1,
+        config,
+        presets: [{ id: "default", title: "Main" }],
+        tools: [],
+        presetTools: {},
+      }),
+    ).toEqual([
+      { id: "default", title: "Main" },
+      { id: "other", title: "other" },
+    ]);
+  });
+
+  it("does not erase groups or rename the scheme when AI has nothing to add", () => {
+    const base = configOf();
+    const preview = { title: "Changed", groups: [{ title: "Empty", toolNames: [] }] };
+    expect(applyGeneratedScheme(base, "s1", preview, { replaceExisting: true })).toBe(base);
+    const appended = applyGeneratedScheme(
+      base,
+      "s1",
+      { ...preview, groups: [{ title: "Read", toolNames: ["read_file"] }] },
+      { replaceExisting: false },
+    );
+    expect(appended).toBe(base);
+  });
 
   it("applies generated schemes in replace and append modes", () => {
     const base = configOf();
@@ -293,6 +372,10 @@ describe("client draft model", () => {
       },
     };
     const issues = validateDraft(broken, known);
+    expect(issues.find((issue) => issue.message === 'unknown tool "mystery"')).toMatchObject({
+      schemeId: broken.schemes[0].id,
+      groupId: expect.any(String),
+    });
     const messages = issues.map((issue) => issue.message);
     expect(messages).toContain("duplicate scheme id");
     expect(messages).toContain("duplicate scheme title");
