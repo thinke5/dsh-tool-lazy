@@ -1,39 +1,8 @@
-# AGENTS.md
+# 协作约定
 
-给在此仓库工作的 AI/协作者的简短说明。面向使用的说明见 [README.md](./README.md)，技术细节在 [docs/](./docs/)：
-
-- [docs/architecture.md](./docs/architecture.md)：策略、运行时、目录注入、会话恢复与兼容层
-- [docs/configuration.md](./docs/configuration.md)：配置结构、归一化与校验
-- [docs/http-api.md](./docs/http-api.md)：HTTP 路由与错误码
-- [docs/settings-page.md](./docs/settings-page.md)：设置页布局、交互与样式
-- [docs/development.md](./docs/development.md)：构建、测试与约定
-
-## 项目
-
-- DSH 0.3 插件 `@thinke5/dsh-tool-lazy`（内部标识与日志前缀仍为 `dsh-tool-lazy`）：把工具编成可复用分组方案（scheme），绑定到 Preset，按 `always / ondemand / off` 加载；含 Host 运行时与 Web 设置页。
-- 产物：`lib/index.js`（Host，ESM，external `@deepseek-ai/*`）、`lib/client.js`（浏览器，CJS `window.__ModuleLoader__.load` 包装，external 仅 `react` / `react-dom`）。
-
-## 常用命令
-
-- `pnpm install`；开发需 Node ≥26.13、pnpm 11。
-- `pnpm run check`：格式/类型/lint → 单测 → 构建，提交前必跑。
-- `pnpm test` / `pnpm test:watch`；`pnpm run fmt`（`vp fmt`）；`pnpm run build`（`vp pack`）。
-
-## 目录
-
-- `src/schema.ts` 数据模型与 `validateConfig`（Host 校验的唯一真源）；`src/config.ts` 原子读写 + revision。
-- `src/policy.ts`、`src/runtime.ts`、`src/catalog.ts`、`src/registry.ts`：加载策略、guard 拦截、`tool_list` 注册、Host 能力探测。
-- `src/suggest.ts` AI 建议；`src/stats.ts` + `src/heat.ts` 本地计数与 dsh-context 合并。
-- `src/routes.ts` HTTP `/api/tool-lazy/*`；`src/index.ts` 插件入口。
-- `src/client/model.ts` 纯函数草稿逻辑（须与 Host 校验保持一致）；`App.tsx` 页面；`api.ts` / `i18n.ts` / `styles.css`。
-- `tests/*.test.ts`：Vitest，node 环境，不依赖浏览器。
-
-## 约定与坑
-
-- 简体中文用于文档/注释/UI 文案；`i18n.ts` 的 `zh` 与 `en` 必须同时补齐 key，`zh` 是类型来源。
-- 不要直接 import `@deepseek-ai/*` 运行时包：`src/dsh.ts` 用结构化接口 + 能力探测，升级 Host 时降级而不崩。
-- 客户端只能用 `src/heat.ts`、`src/schema.ts`（纯类型/纯函数）；不要引入 Node 内置模块。
-- 校验规则改动需同步 `src/schema.ts` 与 `src/client/model.ts` 的 `validateDraft`，并补 `tests/clientLogic.test.ts` 一致性用例。
-- 拖拽用原生 HTML5 DnD（`application/x-tool-lazy` MIME），无第三方依赖；新交互注意 `aria-label` 与双语。
-- 设置页交互仅经过单测与构建验证，未做真实浏览器自动化；改动 UI 后应说明未实测范围。
-- 数据文件：`$DSH_HOME/tool-lazy.json`、`$DSH_HOME/tool-lazy-stats.json`（环境变量可覆盖）。
+- 提交前运行 `pnpm run check`。单测和构建不能验证真实 DSH 中的交互；修改设置页时说明实测范围。
+- 不直接导入 `@deepseek-ai/*` 运行时包。通过 `src/dsh.ts` 探测宿主能力，接口缺失时降级。改动工具过滤前先看[运行时约束](docs/architecture.md)。
+- 客户端与 Host 只共享纯函数和类型（`src/heat.ts`、`src/schema.ts`），不要把 Node 内置模块带入浏览器。
+- 以 `src/schema.ts` 的 `validateConfig` 为准。修改校验规则时同步 `src/client/model.ts` 的 `validateDraft`，并在 `tests/clientLogic.test.ts` 补一致性用例。
+- 文档、注释、界面以简体中文为主。`i18n.ts` 的 `zh`、`en` 同步更新，Preset 统一译为「Agent 预设」。新增交互提供可访问名称，拖拽使用原生 HTML5 DnD，并保留非拖拽操作。
+- 修改包名时同步 `cordis.patch.yml` 的 `name` 和浏览器 `ModuleLoader` 的 `id`。内部标识和日志前缀仍用 `dsh-tool-lazy`。

@@ -1,61 +1,20 @@
-# HTTP API
+# HTTP 接口
 
-所有路由挂在同源 `/api/tool-lazy` 下，通过 DSH `connection.fetch.register` 注册（由 Host 负责鉴权）。响应统一 `content-type: application/json; charset=utf-8`，`cache-control: no-store`。
+同源前缀 `/api/tool-lazy`，由 DSH 鉴权。请求和响应使用 JSON。失败响应为 `{ ok: false, error: { code, message } }`，冲突版本和校验问题在响应顶层。
 
-## `GET /api/tool-lazy/snapshot`
+## 修改配置
 
-返回设置页所需快照：
+1. `GET /snapshot` 取得 `revision` 和 `config`。查预设工具用 `presetTools`，校验工具名用 `knownTools`；`tools` 仅含全局工具。排查会话状态看 `diagnostics` 中的 `hidden` 和 `opened`。
+2. `POST /save` 发送 `{ revision, config }`，其中 `config` 是[完整配置](configuration.md)，不是局部补丁。成功后立即生效，后续编辑以返回的 `revision` 和 `config` 为准。
 
-```json
-{
-  "ok": true,
-  "revision": 3,
-  "config": {/* ToolLazyConfig */},
-  "presets": [{ "id": "p1", "title": "Default" }],
-  "tools": [{ "name": "read_file", "description": "..." }],
-  "presetTools": { "p1": [{ "name": "read_file" }] },
-  "knownTools": ["read_file", "..."],
-  "settings": {/* config.settings */},
-  "generation": { "default": { "provider": "...", "model": "..." } },
-  "stats": { "source": "local | none" },
-  "diagnostics": [{ "sessionId": "...", "presetId": "p1", "hidden": [], "opened": [] }],
-  "schema": { "version": 1, "loading": ["always", "ondemand", "off"] }
-}
-```
+- `409 conflict`：重新取快照，将改动合并到最新配置。不要只替换版本号重试，否则会覆盖别人的修改。
+- `422 invalid-config`：按 `issues` 中的 `path` 和 `message` 修正配置。
+- `400 bad-request`：检查 JSON 和必填字段。`500 write-failed`：检查配置路径和写入权限。
 
-- 每个预设的工具目录通过 `agentPresets.acquireScope(presetId)` 租约读取 `tools.schemas`，并把运行时观察到的隐藏工具补进目录。
-- `presets` 只包含可观测到的预设 id（按字母序）。
+## 生成建议与读取统计
 
-## `POST /api/tool-lazy/save`
+`POST /suggest` 发送 `{ mode, locale, tools: [{ name, description }], existing? }`。`mode` 为 `scheme` 时可用 `existing` 传入当前方案，为 `group` 时只生成组名和描述。`locale` 取 `zh` 或 `en`。建议在响应的 `result` 中，不会自动保存。
 
-请求体 `{ revision, config }`；成功返回 `{ ok: true, revision, config }`。
+工具列表只取前 250 项，每项描述最多 240 个字符。`503` 表示缺少模型服务或模型配置，`504` 表示生成超时（默认 90 秒）。
 
-- `revision` 与磁盘不一致返回 409 `conflict`，带当前 `revision`。
-- 配置不合法返回 422 `invalid-config`，带 `issues: [{ path, message }]`。
-- 成功后调用 `runtime.refresh()` 与 `reload` 回调，让新配置立即生效。
-
-## `POST /api/tool-lazy/suggest`
-
-请求体：
-
-```json
-{
-  "mode": "scheme | group",
-  "locale": "zh | en",
-  "tools": [{ "name": "...", "description": "..." }],
-  "existing": { "title": "...", "description": "...", "groups": [] }
-}
-```
-
-- `mode = scheme`：返回 `{ title, description?, groups: [{ title, description?, toolNames }] }`；`existing` 可选，表示当前方案内容。
-- `mode = group`：按工具生成分组名与描述，返回 `{ title, description? }`。
-- 无 LLM 503 `no-llm`；无可用模型 503 `no-model`；超时 504 `suggest/aborted`；模型调用或解析问题 502 `suggest/tool-call` / `suggest/invalid-json` / `bad-suggestion`；其他 500 `suggest/failed`。
-- 每次请求最多传 250 个工具，单个描述截断到 240 字符；默认 90 秒超时。
-
-## `GET /api/tool-lazy/heat?range=7d|30d|all`
-
-返回本地统计 `{ ok: true, range, source: "local", entries: [{ name, n, sessions, last }] }`；`range` 非法时回退 `7d`。未启用本地统计存储时返回空数组。
-
-## 客户端可选调用 `POST /api/dsh-context/overview`
-
-设置页热度来源选择 `dsh-context` 或 `auto` 时，浏览器直接请求该路由读取工具 tally（`part: "tally", tally: "tools", scope.range`）。不可用时 `auto` 回退本地，`dsh-context` 显示不可用提示；`auto` 在 dsh-context 有数据时优先使用它。
+`GET /heat?range=7d` 只返回本地统计，`entries` 中每项含 `name`、`n`、`sessions`、`last`。`range` 支持 `7d`、`30d`、`all`，缺省或无效时按 `7d` 处理。设置页另行查询 `dsh-context`，因此显示值可能不同。

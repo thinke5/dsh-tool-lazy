@@ -1,81 +1,47 @@
-# 配置与数据模型
+# 配置与统计
 
-## 存储位置
+数据目录取 `DSH_HOME`，默认 `~/.dsh`。用 `DSH_TOOL_LAZY_CONFIG` 和 `DSH_TOOL_LAZY_STATS` 可分别指定配置文件 `tool-lazy.json` 和统计文件 `tool-lazy-stats.json` 的完整路径。
 
-- 配置：`$DSH_HOME/tool-lazy.json`，`DSH_HOME` 未设时为 `~/.dsh/tool-lazy.json`；可用 `DSH_TOOL_LAZY_CONFIG` 指定完整路径。
-- 本地统计：`$DSH_HOME/tool-lazy-stats.json`，可用 `DSH_TOOL_LAZY_STATS` 覆盖。
-- 两个文件都使用临时文件 + rename 原子写入；配置文件内容为 `{ revision, config }`，`revision` 每次成功保存加 1。
-- 同一进程内的配置存储实例按绝对路径串行保存，不提供跨进程锁。保存成功后直接应用已归一化的配置。
-- 本地热度按本地时区自然日聚合，7 天和 30 天均包含今天，从首日零点开始。统计查询合并内存记录，不强制写盘。
+**设置页意外显示为空时，先检查路径、权限和 JSON，再保存。** 读取失败会返回空配置，保存会覆盖原文件。多个进程不要同时写同一份配置，版本检查不能代替跨进程锁。
 
-## 配置结构（schema.ts）
+## 配置示例
+
+下面是新配置文件的完整示例。将 `my-preset` 和 `cua_run_code` 换成宿主实际的预设 ID 和工具名。修改已有配置时保留当前 `revision`，推荐通过 [HTTP 接口](http-api.md) 保存。
 
 ```json
 {
-  "version": 1,
-  "schemes": [
-    {
-      "id": "s-xxxx",
-      "title": "方案名",
-      "description": "可选方案描述",
-      "groups": [
-        {
-          "id": "g-xxxx",
-          "title": "分组名",
-          "description": "必填分组描述",
-          "loading": "always | ondemand | off",
-          "toolNames": ["tool_a", "tool_b"],
-          "disabledTools": ["tool_b"],
-          "promptSections": ["computer-use:dsh-cua"]
-        }
-      ]
-    }
-  ],
-  "presets": {
-    "preset-id": { "schemeId": "s-xxxx" }
-  },
-  "settings": {
-    "generation": { "provider": "deepseek", "model": "deepseek-chat", "reasoningEffort": "可选" },
-    "keepAfterCompaction": 2
+  "revision": 0,
+  "config": {
+    "version": 1,
+    "schemes": [
+      {
+        "id": "daily",
+        "title": "日常开发",
+        "groups": [
+          {
+            "id": "desktop",
+            "title": "桌面操作",
+            "description": "需要查看屏幕或操作桌面应用时使用",
+            "loading": "ondemand",
+            "toolNames": ["cua_run_code"]
+          }
+        ]
+      }
+    ],
+    "presets": { "my-preset": { "schemeId": "daily" } },
+    "settings": { "keepAfterCompaction": 2 }
   }
 }
 ```
 
-- `PresetBinding` 只有 `schemeId?`（可为 null/省略表示不绑定）；**没有** `disabledTools`。
-- `ToolGroup.disabledTools` 可省略；只能包含 `toolNames` 中存在的工具。
-- `ToolGroup.promptSections` 可省略：该分组不可见时一并撤回的系统提示段名。省略时按分组内工具名套用内置默认映射（`DEFAULT_PROMPT_SECTIONS`，当前为 `cua_run_code`/`cua` → `computer-use:dsh-cua`）；显式 `[]` 表示不撤回任何段落。
-- `settings.generation` 用于 AI 整理的模型覆盖，未配置时用 Host默认模型。
-- `settings.keepAfterCompaction`：压缩后保留最近使用的已打开组数量；省略时全部保留。
-- 标题最长 80、描述最长 500、工具名最长 200；超长会被归一化截断。
+同一方案中，每个工具只能属于一个组。每组至少有一个工具，`disabledTools` 只能列出本组成员。`loading` 可选 `always`、`ondemand`、`off`；读取时无法识别的值按 `ondemand` 处理。
 
-## 归一化（normalizeConfig）
+## 容易混淆的设置
 
-- 任意非法输入回退为空配置，不抛错；文件损坏/不可读时读取为空但不覆盖，直到下一次保存。
-- 缺失或重复的分组/方案 id 会重新生成；空标题补默认名（`Scheme N` / `Group N`），重复标题追加序号。
-- 未知 `loading`（不是 `always` / `off` / `ondemand`）回退为 `ondemand`。
-- 工具名去空格、去重、去空；旧配置残留的 `presets[].disabledTools` 与未知字段被忽略。
-- 预设 id 去空格；空 id 丢弃。
+- `promptSections` 控制组关闭、尚未打开或成员全部禁用时撤回哪些系统提示段。省略时自动匹配（`cua_run_code` 或 `cua` 对应 `computer-use:dsh-cua`）；`[]` 表示不撤回；指定名称列表则替代自动匹配。多个组共用同一段时，只要一个组仍生效，就保留该段。
+- `settings.keepAfterCompaction` 省略时保留所有已打开的按需组，`0` 全部关闭。正整数表示保留最近使用的组数，按组内工具的最后调用时间排序，而不是按开组时间。
+- `settings.generation` 同时填写 `provider` 和 `model` 才能覆盖宿主默认模型。`reasoningEffort` 可选，取值由服务商决定。
 
-## 校验规则（validateConfig）
+## 统计口径
 
-Host 与客户端 `validateDraft` 保持同一规则（客户端路径格式略有不同）。校验问题通过 422 返回并逐条显示：
-
-- 方案 id 重复、方案标题为空或重复；
-- 分组 id 重复、分组标题为空或重复；
-- 分组描述为空（`group description is required`）；
-- 分组没有任何工具（`group has no tools`）；
-- 同一工具出现在多个分组；
-- 工具不在已知工具列表（`unknown tool "..."`）；
-- 组内禁用的工具不属于该分组；
-- 预设绑定的方案不存在。
-
-已知工具来自全局工具目录、各预设工具目录（`presets.acquireScope` 租约 + `tools.schemas`）、宿主在限制前的工具全集（`tools.names(scope)` 的 `known` / `restrictable`，包含 `exit_plan_mode` 这类按需披露的工具）以及运行时观察到的工具；无法取得已知工具集时跳过未知工具检查。宿主未提供该探测能力时自动退化，不影响原有来源。
-
-## 错误码（保存）
-
-| 场景                     | HTTP | code                            |
-| ------------------------ | ---- | ------------------------------- |
-| 请求体不是 JSON / 缺字段 | 400  | `bad-request`                   |
-| revision 不匹配          | 409  | `conflict`（带当前 revision）   |
-| 配置校验失败             | 422  | `invalid-config`（带 `issues`） |
-| 写入失败                 | 500  | `write-failed`                  |
+「自动」优先显示 `dsh-context` 的非空统计，否则显示本地统计，两者不相加。本地只记录启用插件后的成功调用，不计 `run_code` 外层调用，也不回补历史。7 天和 30 天都按本地自然日计算，包含今天。
