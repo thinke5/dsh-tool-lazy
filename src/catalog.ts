@@ -76,6 +76,7 @@ export function renderCatalogText(
     return [
       "<system-reminder>",
       "Some tools are organized into on-demand groups and can be opened when needed.",
+      `If you call ${DISCOVERY_TOOL_NAME} inside run_code, the newly activated tools are available starting with the next run_code call, not the current one.`,
       "",
       ...body,
       "",
