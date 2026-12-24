@@ -24,8 +24,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
       - run: npm publish --access public --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
         env:
