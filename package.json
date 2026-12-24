@@ -1,6 +1,6 @@
 {
   "name": "@thinke5/dsh-tool-lazy",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "DeepSeek Harness plugin: organize tools into reusable schemes per preset, load on demand, and reduce the tool surface models see.",
   "keywords": [
     "context",
