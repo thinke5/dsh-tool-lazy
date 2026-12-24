@@ -58,6 +58,22 @@ export interface ValidationIssue {
   message: string;
 }
 
+/** 配置结构已校验；工具名仅表示可用性，不作为保存错误。 */
+export function missingToolNames(
+  config: ToolLazyConfig,
+  knownTools: ReadonlySet<string>,
+): string[] {
+  const missing = new Set<string>();
+  for (const scheme of config.schemes) {
+    for (const group of scheme.groups) {
+      for (const name of group.toolNames) {
+        if (!knownTools.has(name)) missing.add(name);
+      }
+    }
+  }
+  return [...missing];
+}
+
 export const CONFIG_VERSION = 1 as const;
 export const GROUP_LOADING_VALUES: readonly GroupLoading[] = ["always", "ondemand", "off"];
 export const MAX_GROUP_TITLE = 80;
@@ -262,7 +278,7 @@ export function normalizeConfig(value: unknown): ToolLazyConfig {
  */
 export function validateConfig(
   config: ToolLazyConfig,
-  knownTools?: ReadonlySet<string>,
+  _knownTools?: ReadonlySet<string>,
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const schemeIds = new Set<string>();
@@ -319,12 +335,6 @@ export function validateConfig(
           });
         } else {
           assigned.set(toolName, group.title);
-        }
-        if (knownTools !== undefined && !knownTools.has(toolName)) {
-          issues.push({
-            path: `schemes[${scheme.id}].groups[${group.id}]`,
-            message: `unknown tool "${toolName}"`,
-          });
         }
       }
       for (const disabled of group.disabledTools ?? []) {

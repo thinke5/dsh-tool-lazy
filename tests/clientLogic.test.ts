@@ -15,6 +15,7 @@ import {
   addScheme,
   addToolToGroup,
   applyGeneratedScheme,
+  clearMissingTools,
   decodeDrag,
   encodeDrag,
   groupedTools,
@@ -41,7 +42,7 @@ import {
   parseContextOverviewResponse,
   rangeStartOf,
 } from "../src/heat.js";
-import { normalizeConfig, validateConfig } from "../src/schema.js";
+import { missingToolNames, normalizeConfig, validateConfig } from "../src/schema.js";
 import type { ToolLazyConfig } from "../src/schema.js";
 
 function configOf(): ToolLazyConfig {
@@ -372,23 +373,118 @@ describe("client draft model", () => {
       },
     };
     const issues = validateDraft(broken, known);
-    expect(issues.find((issue) => issue.message === 'unknown tool "mystery"')).toMatchObject({
-      schemeId: broken.schemes[0].id,
-      groupId: expect.any(String),
-    });
     const messages = issues.map((issue) => issue.message);
     expect(messages).toContain("duplicate scheme id");
     expect(messages).toContain("duplicate scheme title");
     expect(messages).toContain("duplicate group title");
     expect(messages).toContain("group title is required");
     expect(messages).toContain("group has no tools");
-    expect(messages).toContain('unknown tool "mystery"');
+    expect(messages).not.toContain('unknown tool "mystery"');
     expect(messages).toContain('tool "read_file" is already in group "Read"');
     expect(messages).toContain('disabled tool "nope" does not belong to this group');
     expect(messages).toContain("group description is required");
     expect(messages).toContain('scheme "missing" does not exist');
     const host = validateConfig(broken, known).map((issue) => issue.message);
     for (const message of host) expect(messages).toContain(message);
+    expect(messages.length).toBe(host.length);
+  });
+
+  it("clears only unavailable tools in the draft, keeping order, groups and settings", () => {
+    const draft = configOf();
+    draft.schemes[0].groups[0].toolNames.push("terminal_open", "terminal_send");
+    draft.schemes[0].groups[0].disabledTools = ["read_file", "terminal_open"];
+    draft.schemes[0].groups.push({
+      id: "empty-after-clean",
+      title: "Disabled tool",
+      description: "Desc",
+      loading: "off",
+      toolNames: ["workflow"],
+      disabledTools: ["workflow"],
+    });
+    const known = new Set(["read_file", "grep", "write_file"]);
+    const withMore = new Set([...known, "terminal_open", "terminal_send", "workflow"]);
+    expect(clearMissingTools(draft, withMore)).toBe(draft);
+    const before = JSON.stringify(draft);
+    const cleanupKnown = new Set([...known, "terminal_open", "terminal_send", "workflow"]);
+    const cleaned = clearMissingTools(draft, cleanupKnown);
+    expect(JSON.stringify(draft)).toBe(before);
+    expect(cleaned.schemes[0].groups[0].toolNames).toEqual([
+      "read_file",
+      "grep",
+      "terminal_open",
+      "terminal_send",
+    ]);
+    expect(cleaned.schemes[0].groups[0].disabledTools).toEqual(["read_file", "terminal_open"]);
+    expect(cleaned.schemes[0].groups[1]).toEqual(draft.schemes[0].groups[1]);
+    expect(cleaned.schemes[0].groups).toHaveLength(3);
+    expect(cleaned.schemes[0].groups.at(-1)?.loading).toBe("off");
+    expect(cleaned.presets).toEqual(draft.presets);
+    expect(cleaned.settings).toEqual(draft.settings);
+    expect(cleaned.schemes[0].groups[2].toolNames).toEqual(["workflow"]);
+    expect(cleaned.schemes[0].groups.length).toBe(3);
+    expect(missingToolNames(cleaned, cleanupKnown)).toEqual([]);
+    expect(validateDraft(cleaned, known)).toEqual([]);
+  });
+
+  it("cleans one missing tool only in its scoped scheme and group", () => {
+    const draft = configOf();
+    draft.schemes[0].groups[0].toolNames.push("terminal_open", "terminal_send");
+    draft.schemes[0].groups[0].disabledTools = ["read_file", "terminal_open"];
+    draft.schemes[0].groups[1].toolNames.push("terminal_open");
+    draft.schemes.push({
+      id: "s3",
+      title: "Other scheme",
+      groups: [
+        {
+          id: "g1",
+          title: "Other Read",
+          loading: "ondemand",
+          toolNames: ["terminal_open", "terminal_send"],
+        },
+      ],
+    });
+    const known = new Set(["read_file", "grep", "write_file"]);
+    const original = JSON.stringify(draft);
+    const scope = { schemeId: "s1", groupId: "g1", toolName: "terminal_open" };
+    const cleaned = clearMissingTools(draft, known, scope);
+    expect(JSON.stringify(draft)).toBe(original);
+    expect(cleaned.schemes[0].groups[0].toolNames).toEqual(["read_file", "grep", "terminal_send"]);
+    expect(cleaned.schemes[0].groups[0].disabledTools).toEqual(["read_file"]);
+    expect(cleaned.schemes[0].groups[1]).toEqual(draft.schemes[0].groups[1]);
+    expect(cleaned.schemes[2]!.groups[0]).toEqual(draft.schemes[2]!.groups[0]);
+    expect(clearMissingTools(cleaned, known, scope)).toBe(cleaned);
+    expect(clearMissingTools(cleaned, known, { ...scope, groupId: "nope" })).toBe(cleaned);
+    expect(clearMissingTools(cleaned, known, { ...scope, schemeId: "nope" })).toBe(cleaned);
+    expect(clearMissingTools(cleaned, known, { ...scope, toolName: "read_file" })).toBe(cleaned);
+  });
+
+  it("cleans a whole group without touching another group or scheme", () => {
+    const draft = configOf();
+    draft.schemes[0].groups[0].toolNames.push("terminal_open", "terminal_send");
+    draft.schemes[0].groups[0].disabledTools = ["grep", "terminal_open"];
+    draft.schemes[0].groups[1].toolNames.push("terminal_open");
+    draft.schemes.push({
+      id: "s3",
+      title: "Other scheme",
+      groups: [
+        {
+          id: "g1",
+          title: "Other Read",
+          loading: "always",
+          toolNames: ["terminal_send"],
+        },
+      ],
+    });
+    const known = new Set(["read_file", "grep", "write_file"]);
+    const cleaned = clearMissingTools(draft, known, { schemeId: "s1", groupId: "g1" });
+    expect(cleaned.schemes[0].groups[0].toolNames).toEqual(["read_file", "grep"]);
+    expect(cleaned.schemes[0].groups[0].disabledTools).toEqual(["grep"]);
+    expect(cleaned.schemes[0].groups[0].loading).toBe("ondemand");
+    expect(cleaned.schemes[0].groups[1]).toEqual(draft.schemes[0].groups[1]);
+    expect(cleaned.schemes[1]).toEqual(draft.schemes[1]);
+    expect(cleaned.schemes[2]).toEqual(draft.schemes[2]);
+    expect(cleaned.presets).toEqual(draft.presets);
+    expect(cleaned.settings).toEqual(draft.settings);
   });
 
   it("maps grouped tools with their loading and disabled state", () => {

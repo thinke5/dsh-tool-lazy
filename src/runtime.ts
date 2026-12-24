@@ -4,8 +4,8 @@
  * Responsibilities:
  *  - resolve the preset's effective policy and hidden tool set;
  *  - add agent-scoped guards and registry compat hooks;
- *  - open on-demand groups via tool_list and restore open groups from the log;
- *  - inject/update the group catalog before each model step;
+ *  - open on-demand groups via open_tool_group and restore open groups from the log;
+ *  - inject/update the catalog of currently registered groups before each model step;
  *  - count successful tool calls for the local heat fallback.
  */
 import {
@@ -25,6 +25,7 @@ import {
   catalogHistory,
   isEnterDecision,
   discoveryQuery,
+  isDiscoveryToolName,
 } from "./catalog.js";
 import {
   presetIdOfAgent,
@@ -40,7 +41,7 @@ import { PROTECTED_TOOLS } from "./policy.js";
 import type { LocalStatsStore } from "./stats.js";
 import type { ToolLazyConfig } from "./schema.js";
 
-export const DISCOVERY_TOOL_NAME = "tool_list";
+export const DISCOVERY_TOOL_NAME = "open_tool_group";
 const PROBE_SESSION_ID = "dsh-tool-lazy-probe-internal-v1";
 
 interface AgentState {
@@ -277,6 +278,20 @@ export class ToolLazyRuntime {
     return known;
   }
 
+  /** Tools actually registered for this agent right now; unlike knownTools this excludes the future-name universe. */
+  private collectRegisteredTools(agent: AgentLike): Set<string> {
+    const registered = new Set<string>();
+    const scoped = agent.ctx?.get?.("tools") as ToolRuntimeLike | undefined;
+    if (scoped !== undefined) {
+      for (const definition of readRawDefinitions(scoped, agent)) registered.add(definition.name);
+    }
+    const tools = this.options.tools();
+    if (tools !== undefined) {
+      for (const definition of readRawDefinitions(tools, agent)) registered.add(definition.name);
+    }
+    return registered;
+  }
+
   private syncState(state: AgentState): void {
     const presetId = this.presetIdFor(state.agent);
     if (presetId !== undefined) state.presetId = presetId;
@@ -375,7 +390,7 @@ export class ToolLazyRuntime {
     const name = data.name;
     if (typeof name !== "string") return;
     state.lastUse.set(name, ++state.sequence);
-    const query = name === DISCOVERY_TOOL_NAME ? discoveryQuery(data.arguments) : undefined;
+    const query = isDiscoveryToolName(name) ? discoveryQuery(data.arguments) : undefined;
     if (event.type === "tool/ptc-dispatch") {
       if (data.isError !== true) return this.completeCall(state, name, query);
     } else if (typeof data.callId === "string") {
@@ -397,7 +412,7 @@ export class ToolLazyRuntime {
     this.options.stats?.record(name, timestamp, state.agent.session?.id ?? state.agent.id);
   }
 
-  /** Register the tool_list discovery tool on the global scope. */
+  /** Register the open_tool_group discovery tool on the global scope. */
   registerDiscoveryTool(): () => void {
     const tools = this.options.tools();
     if (tools === undefined || typeof tools.register !== "function") return () => undefined;
@@ -405,7 +420,7 @@ export class ToolLazyRuntime {
       name: DISCOVERY_TOOL_NAME,
       host: "independent",
       description:
-        "Open one on-demand tool group by exact title from this session's tool-group catalog. All tools in that group become available for the rest of this session.",
+        "Open one available on-demand tool group by its exact title from this session's tool-group catalog. Activates the group's currently available tools for this agent. Opened groups may be closed again after compaction according to the retention setting.",
       parameters: {
         type: "object",
         properties: {
@@ -424,7 +439,7 @@ export class ToolLazyRuntime {
       },
       execute: async (args: { group?: string }, exec?: { agent?: AgentLike }) => {
         const agent = exec?.agent;
-        if (agent === undefined) throw new Error("tool_list requires a calling agent");
+        if (agent === undefined) throw new Error(`${DISCOVERY_TOOL_NAME} requires a calling agent`);
         return this.openGroup(agent, args.group);
       },
     };
@@ -444,9 +459,10 @@ export class ToolLazyRuntime {
       this.observeAgent(agent);
       state = this.states.get(agent);
     }
-    if (state === undefined) throw new Error("tool_list could not initialize agent state");
+    if (state === undefined)
+      throw new Error(`${DISCOVERY_TOOL_NAME} could not initialize agent state`);
     const policy = this.policyFor(state.presetId);
-    const groups = onDemandGroups(policy);
+    const groups = onDemandGroups(policy, this.collectRegisteredTools(state.agent));
     const query = (groupTitle ?? "").trim();
     const group = findOnDemandGroup(groups, query);
     if (group === undefined) {
@@ -472,7 +488,7 @@ export class ToolLazyRuntime {
     }
     if (state === undefined) return decision;
     const policy = this.policyFor(state.presetId);
-    const groups = onDemandGroups(policy);
+    const groups = onDemandGroups(policy, this.collectRegisteredTools(state.agent));
     const entries = catalogEntriesFromGroups(groups);
     const history = catalogHistory(agent.session);
     return applyCatalogDecision(decision, entries, history);
@@ -504,7 +520,11 @@ export class ToolLazyRuntime {
     }
     if (state === undefined) return result;
     const policy = this.policyFor(this.presetIdFor(state.agent));
-    const hidden = hiddenPromptSections(policy, state.opened);
+    const hidden = hiddenPromptSections(
+      policy,
+      state.opened,
+      this.collectRegisteredTools(state.agent),
+    );
     if (hidden.size === 0) return result;
     let changed = false;
     const sections = record.sections.map((section) => {

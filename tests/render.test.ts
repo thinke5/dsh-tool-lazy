@@ -1,0 +1,212 @@
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
+import { createElement } from "react";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { App } from "../src/client/App.js";
+import type { ToolLazyConfig } from "../src/schema.js";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function draftOf(): ToolLazyConfig {
+  return {
+    version: 1,
+    schemes: [
+      {
+        id: "s1",
+        title: "精简方案",
+        groups: [
+          {
+            id: "g1",
+            title: "文件工具",
+            description: "读取与编辑文件",
+            loading: "ondemand",
+            toolNames: ["read_file", "terminal_open", "terminal_send"],
+          },
+        ],
+      },
+    ],
+    presets: {},
+    settings: {},
+  };
+}
+
+let renderer: ReactTestRenderer | undefined;
+
+async function loadPage(draft = draftOf(), knownTools = ["read_file"]): Promise<void> {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) =>
+      Response.json(
+        input.includes("/heat")
+          ? { ok: true, entries: [], source: "local" }
+          : {
+              ok: true,
+              revision: 3,
+              config: draft,
+              presets: [],
+              tools: knownTools.map((name) => ({ name })),
+              presetTools: {},
+              knownTools,
+            },
+      ),
+    ),
+  );
+  await act(async () => {
+    renderer = create(createElement(App));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function textOf(node: ReactTestInstance): string {
+  return node.children.map((child) => (typeof child === "string" ? child : "")).join("");
+}
+
+async function clickInstance(el: ReactTestInstance): Promise<void> {
+  await act(async () => {
+    await el.props.onClick();
+  });
+}
+
+function button(label: string): ReactTestInstance {
+  const matches = renderer!.root.findAll(
+    (node) => node.type === "button" && node.props["aria-label"] === label,
+  );
+  expect(matches).toHaveLength(1);
+  return matches[0]!;
+}
+
+function buttonText(text: string): ReactTestInstance {
+  const matches = renderer!.root.findAll((node) => node.type === "button" && textOf(node) === text);
+  expect(matches).toHaveLength(1);
+  return matches[0]!;
+}
+
+function confirmDialog(): ReactTestInstance {
+  return renderer!.root.find(
+    (node) => node.type === "dialog" && node.props.className === "tl_confirm",
+  );
+}
+
+function pageText(): string {
+  return JSON.stringify(renderer?.toJSON());
+}
+
+afterEach(() => {
+  act(() => renderer?.unmount());
+  renderer = undefined;
+  vi.unstubAllGlobals();
+});
+
+describe("settings page", () => {
+  it("renders loaded schemes and the unavailable-tool warning", async () => {
+    await loadPage();
+    const page = pageText();
+    expect(page).toContain("工具懒加载");
+    expect(page).toContain("精简方案");
+    expect(page).toContain("文件工具");
+    expect(page).toContain("2 个工具当前不可用");
+    expect(page).toContain("清理不可用工具");
+    expect(page).not.toContain("terminal_send");
+  });
+
+  it("confirms before cleaning all unavailable tools", async () => {
+    await loadPage();
+    await clickInstance(buttonText("清理不可用工具"));
+    expect(confirmDialog().props["aria-label"]).toBe("清理不可用工具");
+    expect(textOf(confirmDialog().findByType("p"))).toContain("terminal_open、terminal_send");
+    expect(pageText()).toContain("2 个工具当前不可用");
+
+    await clickInstance(buttonText("取消"));
+    expect(confirmDialog().children).toEqual([]);
+    expect(pageText()).toContain("2 个工具当前不可用");
+
+    await clickInstance(buttonText("清理不可用工具"));
+    await clickInstance(buttonText("确认清理"));
+    expect(pageText()).not.toContain("个工具当前不可用");
+    expect(pageText()).toContain("已清理不可用工具，保存后生效。");
+    await clickInstance(button("编辑分组 文件工具，按需"));
+    expect(pageText()).toContain("read_file");
+  });
+
+  it("requires confirmation before cleaning a single unavailable tool", async () => {
+    await loadPage();
+    await clickInstance(buttonText("展开详情（1 组）"));
+    const tool = button("清理工具 terminal_open（精简方案 / 文件工具）");
+    await clickInstance(tool);
+    expect(confirmDialog().props["aria-label"]).toBe("清理单个不可用工具");
+    expect(textOf(confirmDialog().findByType("p"))).toContain("terminal_open");
+    expect(textOf(confirmDialog().findByType("p"))).not.toContain("terminal_send");
+    expect(pageText()).toContain("2 个工具当前不可用");
+
+    await clickInstance(buttonText("取消"));
+    expect(confirmDialog().children).toEqual([]);
+    expect(pageText()).toContain("2 个工具当前不可用");
+    expect(pageText()).not.toContain("已清理不可用工具");
+
+    await clickInstance(button("清理工具 terminal_open（精简方案 / 文件工具）"));
+    await clickInstance(buttonText("确认清理"));
+    expect(pageText()).toContain("1 个工具当前不可用");
+    expect(pageText()).toContain("已清理不可用工具，保存后生效。");
+    expect(pageText()).toContain("terminal_send");
+    expect(pageText()).toContain("文件工具");
+  });
+
+  it("confirms before cleaning only one group's unavailable tools", async () => {
+    const draft = draftOf();
+    draft.schemes[0]!.groups.push({
+      id: "g2",
+      title: "终端工具",
+      description: "终端会话",
+      loading: "ondemand",
+      toolNames: ["ssh_open", "ssh_read"],
+    });
+    await loadPage(draft);
+    await clickInstance(buttonText("展开详情（2 组）"));
+    const group = button("清理分组 精简方案 / 终端工具 内的 2 个不可用工具");
+    await clickInstance(group);
+    expect(confirmDialog().props["aria-label"]).toBe("清理分组内的不可用工具");
+    expect(textOf(confirmDialog().findByType("p"))).toContain("精简方案 / 终端工具");
+    expect(textOf(confirmDialog().findByType("p"))).toContain("ssh_open、ssh_read");
+    expect(textOf(confirmDialog().findByType("p"))).not.toContain("terminal_send");
+    expect(pageText()).toContain("4 个工具当前不可用");
+
+    await clickInstance(buttonText("取消"));
+    expect(confirmDialog().children).toEqual([]);
+    expect(pageText()).toContain("4 个工具当前不可用");
+
+    await clickInstance(button("清理分组 精简方案 / 终端工具 内的 2 个不可用工具"));
+    await clickInstance(buttonText("确认清理"));
+    expect(pageText()).toContain("2 个工具当前不可用");
+    expect(pageText()).toContain("已清理不可用工具，保存后生效。");
+    expect(pageText()).toContain("terminal_send");
+    expect(pageText()).toContain("终端工具");
+    expect(pageText()).not.toContain("ssh_open");
+    expect(pageText()).not.toContain("ssh_read");
+    await clickInstance(button("编辑分组 文件工具，按需"));
+    expect(pageText()).toContain("terminal_open");
+  });
+
+  it("disables every cleanup entry while the known tool list is unavailable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) =>
+        Response.json(
+          input.includes("/heat")
+            ? { ok: true, entries: [], source: "local" }
+            : { ok: true, revision: 3, config: draftOf(), presets: [], tools: [], presetTools: {} },
+        ),
+      ),
+    );
+    await act(async () => {
+      renderer = create(createElement(App));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await clickInstance(buttonText("展开详情（1 组）"));
+    expect(buttonText("清理不可用工具").props.disabled).toBe(true);
+    expect(button("清理分组 精简方案 / 文件工具 内的 3 个不可用工具").props.disabled).toBe(true);
+    expect(button("清理工具 terminal_open（精简方案 / 文件工具）").props.disabled).toBe(true);
+  });
+});

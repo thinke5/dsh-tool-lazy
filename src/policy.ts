@@ -14,7 +14,7 @@ import {
 } from "./schema.js";
 
 /** Tools the plugin itself relies on and must never disable. */
-export const PROTECTED_TOOLS: readonly string[] = ["run_code", "tool_list"];
+export const PROTECTED_TOOLS: readonly string[] = ["run_code", "open_tool_group"];
 
 export interface EffectiveGroup {
   id: string;
@@ -65,16 +65,22 @@ function normalizeGroup(group: ToolGroup): EffectiveGroup {
  * System-prompt section names that must be hidden for a policy's current group
  * state: every visible group keeps its sections, hidden groups do not. A
  * section listed by any hidden group is suppressed unless another visible
- * group also lists it (visible wins).
+ * group also lists it (visible wins). When registered tools are supplied, a
+ * group with no usable registered tool is treated as hidden.
  */
 export function hiddenPromptSections(
   policy: EffectivePolicy,
   openedGroupIds: ReadonlySet<string>,
+  registeredTools?: ReadonlySet<string>,
 ): Set<string> {
   const hidden = new Set<string>();
   const visible = new Set<string>();
   for (const group of policy.groups) {
-    const usable = group.toolNames.filter((name) => !group.disabledTools.includes(name));
+    const usable = group.toolNames.filter(
+      (name) =>
+        !group.disabledTools.includes(name) &&
+        (registeredTools === undefined || registeredTools.has(name)),
+    );
     const shown =
       usable.length > 0 &&
       (group.loading === "always" ||
@@ -131,13 +137,22 @@ export function groupForTool(
   return policy.groups.find((group) => group.toolNames.includes(toolName));
 }
 
-/** On-demand groups that have at least one usable tool. */
-export function onDemandGroups(policy: EffectivePolicy): OnDemandGroup[] {
+/**
+ * On-demand groups that have at least one usable tool. When registered tools
+ * are supplied, only tools currently present in the registry count; a group
+ * whose tools all come from a disabled plugin is omitted.
+ */
+export function onDemandGroups(
+  policy: EffectivePolicy,
+  registeredTools?: ReadonlySet<string>,
+): OnDemandGroup[] {
   const out: OnDemandGroup[] = [];
   for (const group of policy.groups) {
     if (group.loading !== "ondemand") continue;
     const disabled = new Set(group.disabledTools);
-    const tools = group.toolNames.filter((name) => !disabled.has(name));
+    const tools = group.toolNames.filter(
+      (name) => !disabled.has(name) && (registeredTools === undefined || registeredTools.has(name)),
+    );
     if (tools.length === 0) continue;
     out.push({
       id: group.id,
@@ -196,7 +211,7 @@ function reasonForGroup(
     return `tool ${JSON.stringify(toolName)} belongs to group ${JSON.stringify(group.title)} which is turned off`;
   }
   if (group.loading === "ondemand" && !openedGroupIds.has(group.id)) {
-    return `tool ${JSON.stringify(toolName)} belongs to on-demand group ${JSON.stringify(group.title)}; call tool_list with {"group":"${group.title}"} first`;
+    return `tool ${JSON.stringify(toolName)} belongs to on-demand group ${JSON.stringify(group.title)}; call open_tool_group with {"group":"${group.title}"} first`;
   }
   return undefined;
 }

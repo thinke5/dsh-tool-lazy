@@ -38,7 +38,7 @@
 
 ## 容易混淆的设置
 
-- `promptSections` 控制组关闭、尚未打开或成员全部禁用时撤回哪些系统提示段。省略时自动匹配（`cua_run_code` 或 `cua` 对应 `computer-use:dsh-cua`）；`[]` 表示不撤回；指定名称列表则替代自动匹配。多个组共用同一段时，只要一个组仍生效，就保留该段。
+- `promptSections` 控制组关闭、尚未打开、成员全部禁用或相关插件停用导致组内没有已注册工具时撤回哪些系统提示段。省略时自动匹配（`cua_run_code` 或 `cua` 对应 `computer-use:dsh-cua`）；`[]` 表示不撤回；指定名称列表则替代自动匹配。多个组共用同一段时，只要一个组仍生效，就保留该段。
 - `settings.keepAfterCompaction` 省略时保留所有已打开的按需组，`0` 全部关闭。正整数表示保留最近使用的组数，按组内工具的最后调用时间排序，而不是按开组时间。
 - `settings.generation` 同时填写 `provider` 和 `model` 才能覆盖宿主默认模型。`reasoningEffort` 可选，取值由服务商决定。
 

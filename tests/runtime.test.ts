@@ -14,7 +14,13 @@ import { ToolLazyRuntime } from "../src/runtime.js";
 import type { ToolLazyConfig } from "../src/schema.js";
 import { LocalStatsStore } from "../src/stats.js";
 import { registerRoutes } from "../src/routes.js";
-import { digestCatalogEntries, readCatalogEntries } from "../src/catalog.js";
+import {
+  CATALOG_VERSION,
+  DISCOVERY_TOOL_NAME,
+  digestCatalogEntries,
+  readCatalogEntries,
+  renderCatalogMessage,
+} from "../src/catalog.js";
 
 class FakeSession {
   seq = 0;
@@ -241,6 +247,138 @@ describe("ToolLazyRuntime", () => {
     expect(runtime.hiddenForAgent(agent).has("legacy_tool")).toBe(false);
   });
 
+  it("filters dynamically and restores registered tools without saving again", () => {
+    const definitions: ToolDefinitionLike[] = [
+      { name: "read_file", description: "Read" },
+      { name: "write_file", description: "Write" },
+      { name: "terminal_open", description: "Open" },
+      { name: "workflow", description: "Workflow" },
+    ];
+    const tools: ToolRuntimeLike = { getAll: () => definitions };
+    const base = config();
+    base.schemes[0].groups[0].toolNames.push("terminal_open", "workflow");
+    const { ctx, state } = makeContext(base, tools, {});
+    const deny = new Set<string>();
+    const denied: string[][] = [];
+    tools.restrict = (filter) => {
+      denied.push([...(filter.deny ?? [])]);
+      for (const name of filter.deny ?? []) deny.add(name);
+      state.emit("tools/change");
+      return () => {
+        for (const name of filter.deny ?? []) deny.delete(name);
+        state.emit("tools/change");
+      };
+    };
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("tools-toggle");
+    const scoped: ToolRuntimeLike = {
+      getAll: () => definitions,
+      restrict: (filter) => tools.restrict!.call(tools, filter),
+    };
+    (agent.ctx as { get: (name: string) => unknown }).get = (name) =>
+      name === "tools" ? scoped : undefined;
+    state.emit("agent/created", agent);
+    expect(denied.length).toBe(1);
+    expect([...deny].sort()).toEqual(["delete_file", "legacy_tool", "read_file", "write_file"]);
+    tools.getAll = () => [...definitions, ...definitions];
+    state.emit("tools/change");
+    runtime.openGroup(agent, "Files");
+    expect(runtime.hiddenForAgent(agent).has("terminal_open")).toBe(false);
+    state.emit("tools/change");
+    tools.getAll = () => definitions.slice(0, 2);
+    state.emit("tools/change");
+    runtime.dispose();
+  });
+
+  it("omits groups without registered tools from catalogs and discovery, then restores them", async () => {
+    const definitions: ToolDefinitionLike[] = [
+      { name: "read_file", description: "Read" },
+      { name: "write_file", description: "Write" },
+      { name: "cua_run_code", description: "Use CUA" },
+    ];
+    const tools = makeFakeTools({ definitions });
+    const base = config();
+    base.schemes[0].groups[0].toolNames.push("terminal_open");
+    base.schemes[0].groups.push({
+      id: "g-cua",
+      title: "CUA",
+      description: "Computer use",
+      loading: "ondemand",
+      toolNames: ["cua_run_code"],
+    });
+    const { ctx, state } = makeContext(base, tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("registered-groups");
+    state.emit("agent/created", agent);
+    const enter = (): { kind: "enter"; messages: Array<{ id: string }> } => ({
+      kind: "enter",
+      messages: [],
+    });
+    const first = (await runtime.onPreStep({ agent }, async () => enter())) as {
+      kind: "enter";
+      messages: Array<{ id: string; source: unknown; content: Array<{ text: string }> }>;
+    };
+    let entries = readCatalogEntries(first.messages[0]?.source);
+    expect(entries?.map((entry) => entry.title)).toEqual(["Files", "CUA"]);
+    expect(entries?.find((entry) => entry.id === "g-files")?.tools).toEqual([
+      "read_file",
+      "write_file",
+    ]);
+    expect(runtime.openGroup(agent, "Files").tools).toEqual(["read_file", "write_file"]);
+    agent.session.append("user/message", { source: first.messages[0]?.source });
+
+    definitions.splice(0, definitions.length);
+    state.emit("tools/change");
+    const fresh = makeAgent("registered-groups-empty");
+    state.emit("agent/created", fresh);
+    const nothing = (await runtime.onPreStep({ agent: fresh }, async () =>
+      enter(),
+    )) as typeof first;
+    expect(nothing.messages).toHaveLength(0);
+    const changed = (await runtime.onPreStep({ agent }, async () => enter())) as typeof first;
+    entries = readCatalogEntries(changed.messages[0]?.source);
+    expect(entries).toEqual([]);
+    expect(changed.messages[0]?.content[0]?.text).toContain("No on-demand tool groups");
+    expect(changed.messages[0]?.content[0]?.text).not.toContain("Files");
+    expect(() => runtime.openGroup(agent, "Files")).toThrow(/available groups: \(none\)/);
+    expect([...runtime.openedForAgent(agent)]).toEqual(["g-files"]);
+    agent.session.append("user/message", { source: changed.messages[0]?.source });
+
+    definitions.push(
+      { name: "read_file", description: "Read" },
+      { name: "write_file", description: "Write" },
+      { name: "cua_run_code", description: "Use CUA" },
+    );
+    state.emit("tools/change");
+    const restored = (await runtime.onPreStep({ agent }, async () => enter())) as typeof first;
+    entries = readCatalogEntries(restored.messages[0]?.source);
+    expect(entries?.map((entry) => entry.title)).toEqual(["Files", "CUA"]);
+    expect(entries?.find((entry) => entry.id === "g-files")?.tools).toEqual([
+      "read_file",
+      "write_file",
+    ]);
+    expect(runtime.hiddenForAgent(agent).has("read_file")).toBe(false);
+    expect(runtime.openGroup(agent, "CUA").tools).toEqual(["cua_run_code"]);
+    expect(state.config.schemes[0]?.groups[0]?.toolNames).toEqual([
+      "read_file",
+      "write_file",
+      "terminal_open",
+    ]);
+    runtime.dispose();
+  });
+
   it("opens an on-demand group and exposes its tools", () => {
     const tools = makeFakeTools();
     const { ctx, state } = makeContext(config(), tools, {});
@@ -264,7 +402,13 @@ describe("ToolLazyRuntime", () => {
   });
 
   it("restores opened groups from session log tool_list calls", () => {
-    const tools = makeFakeTools();
+    const tools = makeFakeTools({
+      definitions: [
+        { name: "read_file", description: "Read" },
+        { name: "write_file", description: "Write" },
+        { name: "tool_list", description: "Legacy name" },
+      ],
+    });
     const { ctx, state } = makeContext(config(), tools, {});
     const runtime = new ToolLazyRuntime({
       ctx,
@@ -283,6 +427,56 @@ describe("ToolLazyRuntime", () => {
     state.emit("agent/created", agent);
     expect([...runtime.openedForAgent(agent)]).toEqual(["g-files"]);
     expect(runtime.hiddenForAgent(agent).has("read_file")).toBe(false);
+    state.config.schemes[0]!.groups[2]!.toolNames.push("tool_list");
+    runtime.refresh();
+    expect(runtime.hiddenForAgent(agent).has("tool_list")).toBe(true);
+  });
+
+  it("registers open_tool_group and activates the requested currently available group", async () => {
+    expect(DISCOVERY_TOOL_NAME).toBe("open_tool_group");
+    const definitions: ToolDefinitionLike[] = [
+      { name: "read_file", description: "Read" },
+      { name: "write_file", description: "Write" },
+      { name: "shell", description: "Run" },
+    ];
+    const tools = makeFakeTools({ definitions });
+    const registered: Array<{
+      name: string;
+      description: string;
+      execute: (args: { group?: string }, exec?: { agent?: AgentLike }) => Promise<unknown>;
+    }> = [];
+    tools.register = (definition) => {
+      registered.push(definition as (typeof registered)[number]);
+      return () => undefined;
+    };
+    const { ctx, state } = makeContext(config(), tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    runtime.registerDiscoveryTool();
+    expect(registered.map((tool) => tool.name)).toEqual(["open_tool_group"]);
+    const definition = registered[0]!;
+    expect(definition.description).toContain("Activates the group's currently available tools");
+    expect(definition.description).not.toContain("for the rest of this session");
+    const agent = makeAgent("registered-open");
+    state.emit("agent/created", agent);
+    expect(runtime.hiddenForAgent(agent).has("read_file")).toBe(true);
+    const opened = await definition.execute({ group: "Files" }, { agent });
+    expect(opened).toEqual({ name: "Files", tools: ["read_file", "write_file"], opened: true });
+    expect(runtime.hiddenForAgent(agent).has("read_file")).toBe(false);
+    expect(runtime.hiddenForAgent(agent).has("shell")).toBe(false);
+    definitions.splice(0, definitions.length);
+    await expect(definition.execute({ group: "Files" }, { agent })).rejects.toThrow(
+      /unknown on-demand group "Files"; available groups: \(none\)/,
+    );
+    await expect(definition.execute({ group: "Files" })).rejects.toThrow(
+      /open_tool_group requires a calling agent/,
+    );
+    runtime.dispose();
   });
 
   it("counts successful tool calls and ignores failures and run_code", () => {
@@ -351,6 +545,73 @@ describe("ToolLazyRuntime", () => {
     expect(second.messages).toHaveLength(0);
   });
 
+  it("replaces a legacy catalog on the next step even when groups and tools are unchanged", async () => {
+    const tools = makeFakeTools();
+    const { ctx, state } = makeContext(config(), tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("legacy-catalog");
+    state.emit("agent/created", agent);
+    const legacy = renderCatalogMessage(
+      [
+        {
+          id: "g-files",
+          title: "Files",
+          description: "File tools",
+          tools: ["read_file", "write_file"],
+        },
+      ],
+      false,
+    );
+    legacy.source.version = 1;
+    legacy.content[0]!.text = legacy.content[0]!.text.replaceAll("open_tool_group", "tool_list");
+    agent.session.append("user/message", { source: legacy.source });
+    const enter = {
+      kind: "enter",
+      messages: [] as Array<{
+        id: string;
+        role: string;
+        content: Array<{ text: string }>;
+        source: unknown;
+      }>,
+    };
+    const decision = (await runtime.onPreStep({ agent }, async () => enter)) as typeof enter;
+    expect(decision.messages).toHaveLength(1);
+    expect(decision.messages[0]?.content[0]?.text).toContain("open_tool_group");
+    expect(decision.messages[0]?.content[0]?.text).not.toContain("tool_list");
+    const source = decision.messages[0]?.source as { version: number };
+    expect(source.version).toBe(CATALOG_VERSION);
+    expect(decision.messages[0]?.role).toBe("user");
+    const live = {
+      ...decision.messages[0]!,
+      id: "same-step-catalog",
+      source: { ...source, update: true },
+    };
+    const sameStep = (await runtime.onPreStep({ agent }, async () => ({
+      kind: "enter",
+      messages: [live],
+    }))) as { messages: typeof enter.messages };
+    expect(sameStep.messages).toEqual([live]);
+    agent.session.append("user/message", { source });
+    const settled = (await runtime.onPreStep({ agent }, async () => ({
+      kind: "enter",
+      messages: [],
+    }))) as { messages: typeof enter.messages };
+    expect(settled.messages).toEqual([]);
+    runtime.dispose();
+  });
+
+  it("uses the renamed tool in catalog compaction recovery", () => {
+    const text = renderCatalogMessage([], true, true).content[0]!.text;
+    expect(text).toContain("Call open_tool_group again to reopen one.");
+    expect(text).not.toContain("tool_list");
+  });
+
   it("respects keepAfterCompaction by retaining the most recently used groups", async () => {
     const tools = makeFakeTools();
     const { ctx, state } = makeContext(config(), tools, {});
@@ -377,7 +638,7 @@ describe("ToolLazyRuntime", () => {
     const send = (type: string, data: unknown) =>
       state.emit("session/event", session, session.append(type, data));
     for (const group of ["Files", "Extra"])
-      send("tool/ptc-dispatch", { name: "tool_list", arguments: { group } });
+      send("tool/ptc-dispatch", { name: "open_tool_group", arguments: { group } });
     for (const name of ["write_file", "other", "read_file"])
       send("tool/call", { name, callId: name });
     send("compaction/end", {});
@@ -387,7 +648,7 @@ describe("ToolLazyRuntime", () => {
     state.emit("agent/disposed", agent);
     state.emit("agent/created", agent);
     expect([...runtime.openedForAgent(agent)]).toEqual(["g-files"]);
-    send("tool/ptc-dispatch", { name: "tool_list", arguments: { group: "Extra" } });
+    send("tool/ptc-dispatch", { name: "open_tool_group", arguments: { group: "Extra" } });
     send("tool/ptc-dispatch", { name: "other" });
     send("compaction/end", {});
     expect([...runtime.openedForAgent(agent)]).toEqual(["g-extra"]);
@@ -411,7 +672,7 @@ describe("ToolLazyRuntime", () => {
     const agent = makeAgent("incremental");
     const session = agent.session;
     session.append("tool/call", {
-      name: "tool_list",
+      name: "open_tool_group",
       callId: "pending",
       arguments: JSON.stringify({ group: "Files" }),
     });
@@ -434,7 +695,9 @@ describe("ToolLazyRuntime", () => {
   });
 
   it("retires a mapped prompt section while its group is hidden", async () => {
-    const tools = makeFakeTools();
+    const tools = makeFakeTools({
+      definitions: [{ name: "cua_run_code", description: "Use CUA" }],
+    });
     const base = config();
     base.schemes[0].groups.push({
       id: "g-cua",
@@ -481,6 +744,51 @@ describe("ToolLazyRuntime", () => {
     expect(unrelated.sections[0].retire).toBe(false);
   });
 
+  it("retires mapped prompt sections when a group's tools disappear and restores them", async () => {
+    const definitions: ToolDefinitionLike[] = [
+      { name: "cua_run_code", description: "Use CUA" },
+      { name: "shell", description: "Run a command" },
+    ];
+    const tools = makeFakeTools({ definitions });
+    const base = config();
+    base.schemes[0].groups.push({
+      id: "g-cua",
+      title: "CUA",
+      loading: "always",
+      toolNames: ["cua_run_code"],
+    });
+    const { ctx, state } = makeContext(base, tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("registered-prompt");
+    state.emit("agent/created", agent);
+    const run = async (context: unknown) => {
+      const listener = state.listeners.get("system-prompt/assemble")?.[0];
+      expect(listener).toBeDefined();
+      const assembly = {
+        sections: [{ name: "computer-use:dsh-cua", order: 5, text: "Use cua.", retire: false }],
+      };
+      return (await (listener as (...args: unknown[]) => unknown)(
+        assembly,
+        context,
+        async () => assembly,
+      )) as { sections: Array<Record<string, unknown>> };
+    };
+    expect((await run({ agent })).sections[0]?.retire).toBe(false);
+    definitions.splice(0, 1);
+    state.emit("tools/change");
+    expect((await run({ agent })).sections[0]?.retire).toBe(true);
+    definitions.push({ name: "cua_run_code", description: "Use CUA" });
+    state.emit("tools/change");
+    expect((await run({ agent })).sections[0]?.retire).toBe(false);
+    runtime.dispose();
+  });
+
   it("exempts probe sessions from filtering", () => {
     const tools = makeFakeTools();
     const { ctx, state } = makeContext(config(), tools, {});
@@ -519,11 +827,14 @@ describe("catalog helpers", () => {
     const session = agent.session;
     session.append("tool/call", {
       callId: "c1",
-      name: "tool_list",
+      name: "open_tool_group",
       arguments: JSON.stringify({ group: "FiLeS" }),
     });
     session.append("tool/result", { message: { callId: "c1", isError: false } });
-    session.append("tool/ptc-dispatch", { name: "tool_list", arguments: { group: "unknown" } });
+    session.append("tool/ptc-dispatch", {
+      name: "open_tool_group",
+      arguments: { group: "unknown" },
+    });
     runtime.start();
     state.emit("agent/created", agent);
     expect([...runtime.openedForAgent(agent)]).toEqual(["g-files"]);

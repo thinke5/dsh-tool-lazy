@@ -2,7 +2,7 @@
  * dsh-tool-lazy host entry.
  *
  * Loads durable configuration, starts the per-agent runtime, registers the
- * tool_list discovery tool and mounts the settings HTTP API.
+ * open_tool_group discovery tool and mounts the settings HTTP API.
  */
 import { ConfigStore } from "./config.js";
 import {

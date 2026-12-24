@@ -9,6 +9,7 @@ import {
   hiddenPromptSections,
   hiddenToolNames,
   onDemandGroups,
+  protectFromConfig,
   resolvePolicy,
 } from "../src/policy.js";
 
@@ -93,6 +94,23 @@ describe("policy resolution", () => {
     expect(findOnDemandGroup(groups, "g-files")?.id).toBe("g-files");
     expect(findOnDemandGroup(groups, "nope")).toBeUndefined();
   });
+
+  it("lists only registered tools and omits on-demand groups with none", () => {
+    const policy = resolvePolicy(config(), "standard");
+    expect(onDemandGroups(policy, new Set(["read_file", "shell"]))).toEqual([
+      {
+        id: "g-files",
+        title: "Files",
+        description: "File tools",
+        tools: ["read_file"],
+      },
+    ]);
+    expect(onDemandGroups(policy, new Set(["shell"]))).toEqual([]);
+    expect(onDemandGroups(policy, new Set(["read_file", "write_file"]))[0]?.tools).toEqual([
+      "read_file",
+      "write_file",
+    ]);
+  });
 });
 
 describe("hiddenReason", () => {
@@ -114,7 +132,36 @@ describe("hiddenReason", () => {
   it("never hides protected tools", () => {
     const policy = resolvePolicy(config(), "empty");
     expect(hiddenReason(policy, "run_code", new Set())).toBeUndefined();
+    expect(hiddenReason(policy, "open_tool_group", new Set())).toBeUndefined();
     expect(hiddenReason(policy, "tool_list", new Set())).toBeUndefined();
+  });
+
+  it("keeps the renamed group-opening tool out of a group named like it", () => {
+    const base = config();
+    base.schemes[0]!.groups[1]!.toolNames.push("open_tool_group");
+    const policy = resolvePolicy(base, "standard");
+    expect(hiddenReason(policy, "open_tool_group", new Set())).toBeUndefined();
+  });
+
+  it("points the hidden-tool hint at the renamed group-opening tool", () => {
+    const policy = resolvePolicy(config(), "standard");
+    expect(hiddenReason(policy, "read_file", new Set())).toContain(
+      'call open_tool_group with {"group":"Files"}',
+    );
+    expect(hiddenReason(policy, "read_file", new Set())).not.toContain("tool_list");
+  });
+
+  it("protects only the current group-opening tool from being grouped", () => {
+    const base = config();
+    base.schemes[0]!.groups[0]!.toolNames.push("open_tool_group", "tool_list");
+    const protectedConfig = protectFromConfig(base);
+    expect(protectedConfig.schemes[0]!.groups[0]!.toolNames).toEqual([
+      "read_file",
+      "write_file",
+      "delete_file",
+      "tool_list",
+    ]);
+    expect(base.schemes[0]!.groups[0]!.toolNames).toContain("open_tool_group");
   });
 
   it("keeps ungrouped and always-group tools available", () => {
@@ -189,5 +236,29 @@ describe("hiddenPromptSections", () => {
     config.schemes[0].groups[1].promptSections = ["computer-use:dsh-cua"];
     const policy = resolvePolicy(config, "standard");
     expect([...hiddenPromptSections(policy, new Set())]).toEqual(["custom:section"]);
+  });
+
+  it("retires sections of a visible group without registered tools and restores them", () => {
+    const config = mappedConfig();
+    config.schemes[0].groups[0].loading = "always";
+    const policy = resolvePolicy(config, "standard");
+    const registered = new Set(["cua_run_code"]);
+    expect([...hiddenPromptSections(policy, new Set(), registered)]).toEqual(["custom:section"]);
+    registered.delete("cua_run_code");
+    expect([...hiddenPromptSections(policy, new Set(), registered)]).toEqual([
+      "computer-use:dsh-cua",
+      "custom:section",
+    ]);
+    registered.add("cua_run_code");
+    expect([...hiddenPromptSections(policy, new Set(), registered)]).toEqual(["custom:section"]);
+  });
+
+  it("keeps a mapped section while another registered group is visible", () => {
+    const config = mappedConfig();
+    config.schemes[0].groups[1].promptSections = ["computer-use:dsh-cua"];
+    const policy = resolvePolicy(config, "standard");
+    expect([...hiddenPromptSections(policy, new Set(), new Set(["shell"]))]).toEqual([
+      "custom:section",
+    ]);
   });
 });

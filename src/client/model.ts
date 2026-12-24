@@ -305,6 +305,50 @@ export function removeToolsFromGroups(
   return next;
 }
 
+export interface MissingCleanupScope {
+  schemeId: string;
+  groupId: string;
+  /** 省略时清理该组全部不可用工具；指定时只清理该工具。 */
+  toolName?: string;
+}
+
+/**
+ * 只清理当前草稿中的不可用工具，保留空分组、组选项与其他工具。
+ * 指定 scope 时只改动对应方案分组，不波及其他组里的同名工具。
+ */
+export function clearMissingTools(
+  draft: ToolLazyConfig,
+  knownTools: ReadonlySet<string>,
+  scope?: MissingCleanupScope,
+): ToolLazyConfig {
+  const missing = new Set<string>();
+  for (const scheme of draft.schemes) {
+    if (scope !== undefined && scheme.id !== scope.schemeId) continue;
+    for (const group of scheme.groups) {
+      if (scope !== undefined && group.id !== scope.groupId) continue;
+      for (const name of group.toolNames) {
+        if (knownTools.has(name)) continue;
+        if (scope?.toolName !== undefined && name !== scope.toolName) continue;
+        missing.add(name);
+      }
+    }
+  }
+  if (missing.size === 0) return draft;
+  const next = cloneConfig(draft);
+  for (const scheme of next.schemes) {
+    if (scope !== undefined && scheme.id !== scope.schemeId) continue;
+    for (const group of scheme.groups) {
+      if (scope !== undefined && group.id !== scope.groupId) continue;
+      group.toolNames = group.toolNames.filter((name) => !missing.has(name));
+      if (group.disabledTools !== undefined) {
+        group.disabledTools = group.disabledTools.filter((name) => !missing.has(name));
+        if (group.disabledTools.length === 0) delete group.disabledTools;
+      }
+    }
+  }
+  return next;
+}
+
 export function addToolToGroup(
   draft: ToolLazyConfig,
   schemeId: string,
@@ -437,7 +481,7 @@ export interface SchemeStats {
   grouped: number;
   /** Grouped tools that stay visible. */
   always: number;
-  /** Grouped tools shown after tool_list opens their group. */
+  /** Grouped tools shown after open_tool_group opens their group. */
   ondemand: number;
   /** Grouped tools in off groups. */
   off: number;
@@ -495,7 +539,7 @@ export function schemeStats(
  */
 export function validateDraft(
   draft: ToolLazyConfig,
-  knownTools?: ReadonlySet<string>,
+  _knownTools?: ReadonlySet<string>,
 ): DraftIssue[] {
   const issues: DraftIssue[] = [];
   const schemeIds = new Set<string>();
@@ -563,13 +607,6 @@ export function validateDraft(
           });
         } else {
           assigned.set(toolName, group.title);
-        }
-        if (knownTools !== undefined && !knownTools.has(toolName)) {
-          issues.push({
-            ...location,
-            path: `group:${group.id}`,
-            message: `unknown tool "${toolName}"`,
-          });
         }
       }
       for (const disabled of group.disabledTools ?? []) {

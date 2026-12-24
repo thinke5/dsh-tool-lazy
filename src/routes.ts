@@ -222,22 +222,6 @@ async function handleSnapshot(deps: RouteDeps): Promise<Response> {
   });
 }
 
-/** Tool names the save route may accept: global, per-preset and observed runtime tools. */
-async function collectKnownToolNames(deps: RouteDeps): Promise<Set<string>> {
-  const known = new Set<string>(deps.runtime.knownToolNames());
-  const tools = deps.tools();
-  for (const name of toolNameUniverseOf(tools, undefined)) known.add(name);
-  for (const schema of toolSchemasOf(tools, undefined)) known.add(schema.name);
-  const presets = await presetListOfAsync(deps.presets());
-  const service = deps.presets();
-  for (const preset of presets) {
-    for (const schema of await presetToolSchemas(service, tools, preset.id, known)) {
-      known.add(schema.name);
-    }
-  }
-  return known;
-}
-
 async function handleSave(deps: RouteDeps, request: Request): Promise<Response> {
   const read = await readJson(request);
   if (!read.ok) return read.response;
@@ -251,8 +235,7 @@ async function handleSave(deps: RouteDeps, request: Request): Promise<Response> 
   if (config === null || typeof config !== "object") {
     return fail(400, "bad-request", "config is required");
   }
-  const known = await collectKnownToolNames(deps);
-  const issues = validateConfig(config, known.size === 0 ? undefined : known);
+  const issues = validateConfig(config);
   if (issues.length > 0) {
     return fail(422, "invalid-config", "configuration is invalid", { issues });
   }

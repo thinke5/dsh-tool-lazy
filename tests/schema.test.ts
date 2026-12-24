@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   emptyConfig,
+  missingToolNames,
   normalizeConfig,
   validateConfig,
   type ToolLazyConfig,
@@ -139,7 +140,7 @@ describe("validateConfig", () => {
     expect(messages.some((message) => message.includes("already in group"))).toBe(true);
   });
 
-  it("reports empty groups, unknown tools, and invalid preset links", () => {
+  it("reports structural errors without blocking unavailable tools", () => {
     const config: ToolLazyConfig = {
       version: 1,
       schemes: [
@@ -173,7 +174,8 @@ describe("validateConfig", () => {
     const messages = issues.map((issue) => issue.message);
     expect(messages).toContain("group has no tools");
     expect(messages.some((message) => message.includes("does not exist"))).toBe(true);
-    expect(messages.some((message) => message.includes('unknown tool "in-scheme"'))).toBe(true);
+    expect(messages).not.toContain('unknown tool "in-scheme"');
+    expect(missingToolNames(config, new Set(["known"]))).toEqual(["in-scheme"]);
   });
 
   it("requires a description on every group", () => {

@@ -221,6 +221,53 @@
   font-size: 11px;
   line-height: 1.5;
 }
+.tl_banner h3,
+.tl_banner h4,
+.tl_banner p {
+  margin: 0 0 4px;
+}
+.tl_banner h4 {
+  font-size: 12px;
+  margin-top: 8px;
+}
+.tl_missing_names {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+}
+.tl_missing_list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+.tl_missing_group {
+  border-top: 1px solid var(--tl-line-soft);
+  padding-top: 8px;
+}
+.tl_missing_head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.tl_missing_head h4 {
+  margin: 0;
+}
+.tl_missing_item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.tl_danger_text {
+  color: var(--tl-danger);
+}
 
 /* ---------- inputs ---------- */
 .tl_select,

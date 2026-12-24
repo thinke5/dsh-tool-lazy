@@ -14,6 +14,7 @@ import {
   suggestGroup,
   suggestScheme,
 } from "./api.js";
+import { missingToolNames } from "../schema.js";
 import type { GeneratedScheme, HeatSourceChoice, Issue, SuggestTool } from "./api.js";
 import type { HeatRange, HeatSummary } from "../heat.js";
 import type { GroupLoading, ToolGroup, ToolLazyConfig, ToolScheme } from "../schema.js";
@@ -27,6 +28,7 @@ import {
   addToolToGroup,
   applyGeneratedScheme,
   bindingOf,
+  clearMissingTools,
   presetChoices,
   encodeDrag,
   groupedTools,
@@ -56,6 +58,7 @@ interface ConfirmState {
   titleKey: LocaleKey;
   messageKey: LocaleKey;
   params?: Record<string, string | number>;
+  confirmKey?: LocaleKey;
   onConfirm: () => void;
 }
 interface SchemeAiState {
@@ -137,6 +140,10 @@ function loadingHint(loading: GroupLoading): string {
   return tr("loadingOndemandHint");
 }
 
+function schemeTitleOf(scheme: ToolScheme): string {
+  return scheme.title.trim() || tr("unnamedScheme");
+}
+
 interface ToolRow {
   name: string;
   description?: string;
@@ -159,6 +166,7 @@ export function App() {
   const [editorSchemeId, setEditorSchemeId] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   const [showErrors, setShowErrors] = useState(false);
+  const [showMissingDetails, setShowMissingDetails] = useState(false);
   const [onlyLoose, setOnlyLoose] = useState(false);
   const [editorNotice, setEditorNotice] = useState<string>();
   const [toolQuery, setToolQuery] = useState("");
@@ -342,9 +350,75 @@ export function App() {
   }
 
   const issues = validateDraft(draft, knownSet.size === 0 ? undefined : knownSet);
+  const missingTools = missingToolNames(draft, knownSet);
+  const missingGroups = draft.schemes.flatMap((scheme) =>
+    scheme.groups
+      .map((group) => ({
+        schemeId: scheme.id,
+        groupId: group.id,
+        scheme: schemeTitleOf(scheme),
+        group: group.title.trim() || tr("groupNamePlaceholder"),
+        tools: group.toolNames.filter((name) => !knownSet.has(name)),
+      }))
+      .filter((entry) => entry.tools.length > 0),
+  );
   const heatMap = new Map((heat?.entries ?? []).map((entry) => [entry.name, entry]));
   const totalCalls = (heat?.entries ?? []).reduce((sum, entry) => sum + entry.n, 0);
   const busy = saving || loading;
+  const cleanupUnavailable = snapshot.knownTools === undefined || snapshot.knownTools.length === 0;
+  const cleanupDisabled = busy || cleanupUnavailable;
+  const requestCleanup = (scope?: {
+    schemeId: string;
+    groupId: string;
+    toolName?: string;
+  }): void => {
+    if (cleanupDisabled || loading || loadError !== undefined) return;
+    const selected =
+      scope === undefined
+        ? missingGroups
+        : missingGroups.filter(
+            (entry) => entry.schemeId === scope.schemeId && entry.groupId === scope.groupId,
+          );
+    const names = selected.flatMap((entry) =>
+      scope?.toolName === undefined
+        ? entry.tools
+        : entry.tools.filter((name) => name === scope.toolName),
+    );
+    if (names.length === 0) return;
+    const scheme = selected[0]?.scheme;
+    const group = selected[0]?.group;
+    const uniqueNames = [...new Set(names)];
+    const params: Record<string, string | number> = {
+      tools: uniqueNames.length,
+      groups: selected.length,
+      names: uniqueNames.join(locale === "en" ? ", " : "、"),
+      ...(scheme === undefined ? {} : { scheme }),
+      ...(group === undefined ? {} : { group }),
+      ...(scope?.toolName === undefined ? {} : { tool: scope.toolName }),
+    };
+    setConfirmState({
+      titleKey:
+        scope?.toolName !== undefined
+          ? "cleanupMissingToolTitle"
+          : scope !== undefined
+            ? "cleanupMissingGroupTitle"
+            : "cleanupMissingTitle",
+      messageKey:
+        scope?.toolName !== undefined
+          ? "cleanupMissingToolConfirm"
+          : scope !== undefined
+            ? "cleanupMissingGroupConfirm"
+            : "cleanupMissingConfirm",
+      params,
+      confirmKey: "cleanupConfirm",
+      onConfirm: () => {
+        const current = draftRef.current;
+        if (current !== undefined) mark(clearMissingTools(current, knownSet, scope));
+        setShowErrors(false);
+        setNotice({ key: "cleanupMissingDraft" });
+      },
+    });
+  };
   const canSave = !busy && dirty && !issues.length && invalidLimit === undefined;
   const editorScheme = editorSchemeId === null ? undefined : schemeById(draft, editorSchemeId);
   const editorStats = schemeStats(editorScheme, knownSet);
@@ -730,8 +804,6 @@ export function App() {
     endDrag();
   };
 
-  const schemeTitleOf = (scheme: ToolScheme): string => scheme.title.trim() || tr("unnamedScheme");
-
   /* ---------- render: header ---------- */
 
   const renderSchemeCard = (scheme: ToolScheme) => {
@@ -1073,6 +1145,7 @@ export function App() {
               ) : null}
               {group.toolNames.map((toolName) => {
                 const disabledInGroup = (group.disabledTools ?? []).includes(toolName);
+                const unavailable = !knownSet.has(toolName);
                 const description = toolInfo.get(toolName);
                 const stat = heatMap.get(toolName);
                 const rowKey = rowKeyBase + toolName;
@@ -1084,6 +1157,7 @@ export function App() {
                     className={
                       "tl_tool" +
                       (disabledInGroup ? " tl_tool_disabled" : "") +
+                      (unavailable ? " tl_tool_unavailable" : "") +
                       (before ? " tl_drop_before" : "") +
                       (after ? " tl_drop_after" : "")
                     }
@@ -1144,22 +1218,29 @@ export function App() {
                         {disabledInGroup ? (
                           <span className="tl_badge tl_warn">{tr("toolDisabledBadge")}</span>
                         ) : null}
+                        {unavailable ? (
+                          <span className="tl_badge tl_warn">{tr("toolUnavailableBadge")}</span>
+                        ) : null}
                       </div>
                       <div className="tl_tool_desc">{description ?? ""}</div>
                     </div>
                     <div className="tl_tool_actions">
-                      <button
-                        type="button"
-                        className="tl_btn tl_small"
-                        aria-label={
-                          tr(disabledInGroup ? "enableInGroup" : "disableInGroup") + " " + toolName
-                        }
-                        onClick={() =>
-                          mark(toggleGroupToolDisabled(draft, scheme.id, group.id, toolName))
-                        }
-                      >
-                        {disabledInGroup ? tr("enableInGroup") : tr("disableInGroup")}
-                      </button>
+                      {!unavailable ? (
+                        <button
+                          type="button"
+                          className="tl_btn tl_small"
+                          aria-label={
+                            tr(disabledInGroup ? "enableInGroup" : "disableInGroup") +
+                            " " +
+                            toolName
+                          }
+                          onClick={() =>
+                            mark(toggleGroupToolDisabled(draft, scheme.id, group.id, toolName))
+                          }
+                        >
+                          {disabledInGroup ? tr("enableInGroup") : tr("disableInGroup")}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="tl_btn tl_small tl_danger"
@@ -1286,13 +1367,13 @@ export function App() {
           <p className="tl_muted">{tr("subtitle")}</p>
         </div>
         <div className="tl_actions">
-          <span role="status" className={dirty ? "tl_unsaved" : "tl_hint"}>
+          <span role="status" className={dirty && notice === undefined ? "tl_unsaved" : "tl_hint"}>
             {loading
               ? tr("loadingData")
-              : dirty
-                ? tr("unsaved")
-                : notice
-                  ? tr(notice.key, notice.params)
+              : notice !== undefined
+                ? tr(notice.key, notice.params)
+                : dirty
+                  ? tr("unsaved")
                   : ""}
           </span>
           <button type="button" className="tl_btn" disabled={busy} onClick={requestReload}>
@@ -1371,6 +1452,94 @@ export function App() {
             })}
           </ul>
         </div>
+      ) : null}
+      {!loading && loadError === undefined && missingTools.length > 0 ? (
+        <section
+          className="tl_banner tl_warn"
+          aria-label={tr("missingToolsTitle", { count: missingTools.length })}
+        >
+          <h3>{tr("missingToolsTitle", { count: missingTools.length })}</h3>
+          <p>{tr("missingToolsHint")}</p>
+          <div className="tl_banner_actions">
+            <button
+              type="button"
+              className="tl_btn tl_small"
+              aria-expanded={showMissingDetails}
+              aria-controls="tl-missing-tools"
+              onClick={() => setShowMissingDetails((value) => !value)}
+            >
+              {showMissingDetails
+                ? tr("missingToolsCollapse")
+                : tr("missingToolsDetails", { count: missingGroups.length })}
+            </button>
+            <button
+              type="button"
+              className="tl_btn tl_small tl_danger"
+              disabled={cleanupDisabled}
+              title={cleanupUnavailable ? tr("missingToolsUnavailable") : undefined}
+              onClick={() => requestCleanup()}
+            >
+              {tr("cleanupMissing")}
+            </button>
+          </div>
+          {showMissingDetails ? (
+            <div id="tl-missing-tools" className="tl_missing_list">
+              {missingGroups.map((entry) => (
+                <div key={entry.schemeId + ":" + entry.groupId} className="tl_missing_group">
+                  <div className="tl_missing_head">
+                    <h4>
+                      {entry.scheme} / {entry.group}
+                    </h4>
+                    <button
+                      type="button"
+                      className="tl_text_btn tl_danger_text"
+                      disabled={cleanupDisabled}
+                      aria-label={tr("cleanupMissingGroupAria", {
+                        scheme: entry.scheme,
+                        group: entry.group,
+                        count: entry.tools.length,
+                      })}
+                      onClick={() =>
+                        requestCleanup({
+                          schemeId: entry.schemeId,
+                          groupId: entry.groupId,
+                        })
+                      }
+                    >
+                      {tr("cleanupMissingGroup", { count: entry.tools.length })}
+                    </button>
+                  </div>
+                  <ul className="tl_missing_names">
+                    {entry.tools.map((name) => (
+                      <li key={name} className="tl_missing_item">
+                        <code>{name}</code>
+                        <button
+                          type="button"
+                          className="tl_text_btn tl_danger_text"
+                          disabled={cleanupDisabled}
+                          aria-label={tr("cleanupMissingToolAria", {
+                            tool: name,
+                            scheme: entry.scheme,
+                            group: entry.group,
+                          })}
+                          onClick={() =>
+                            requestCleanup({
+                              schemeId: entry.schemeId,
+                              groupId: entry.groupId,
+                              toolName: name,
+                            })
+                          }
+                        >
+                          {tr("cleanupMissingTool")}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </section>
       ) : null}
       <fieldset className="tl_workspace" disabled={busy}>
         <Settings
@@ -1822,7 +1991,11 @@ export function App() {
       <dialog
         ref={confirmRef}
         className="tl_confirm"
-        aria-label={confirmState === undefined ? tr("confirm") : tr(confirmState.titleKey)}
+        aria-label={
+          confirmState === undefined
+            ? tr("confirm")
+            : tr(confirmState.titleKey, confirmState.params)
+        }
         onCancel={(event) => {
           event.preventDefault();
           setConfirmState(undefined);
@@ -1834,7 +2007,7 @@ export function App() {
       >
         {confirmState === undefined ? null : (
           <>
-            <h3>{tr(confirmState.titleKey)}</h3>
+            <h3>{tr(confirmState.titleKey, confirmState.params)}</h3>
             <p>{tr(confirmState.messageKey, confirmState.params)}</p>
             <div className="tl_confirm_actions">
               <button type="button" className="tl_btn" onClick={() => setConfirmState(undefined)}>
@@ -1849,7 +2022,7 @@ export function App() {
                   pending.onConfirm();
                 }}
               >
-                {tr("confirm")}
+                {tr(confirmState.confirmKey ?? "confirm")}
               </button>
             </div>
           </>
