@@ -278,15 +278,21 @@ export class ToolLazyRuntime {
     return known;
   }
 
-  /** Tools actually registered for this agent right now; unlike knownTools this excludes the future-name universe. */
+  /**
+   * Tools registered for this agent, regardless of the visibility masks installed
+   * by this plugin. PTC root bindings already omit restricted tools, so they
+   * must not be the sole source for deciding which on-demand groups exist.
+   */
   private collectRegisteredTools(agent: AgentLike): Set<string> {
     const registered = new Set<string>();
     const scoped = agent.ctx?.get?.("tools") as ToolRuntimeLike | undefined;
     if (scoped !== undefined) {
+      for (const name of toolNameUniverseOf(scoped, agent)) registered.add(name);
       for (const definition of readRawDefinitions(scoped, agent)) registered.add(definition.name);
     }
     const tools = this.options.tools();
     if (tools !== undefined) {
+      for (const name of toolNameUniverseOf(tools, agent)) registered.add(name);
       for (const definition of readRawDefinitions(tools, agent)) registered.add(definition.name);
     }
     return registered;

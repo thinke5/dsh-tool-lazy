@@ -379,6 +379,60 @@ describe("ToolLazyRuntime", () => {
     runtime.dispose();
   });
 
+  it("keeps on-demand groups when PTC bindings reflect this plugin's own restrictions", async () => {
+    const definitions: ToolDefinitionLike[] = [
+      { name: "run_code", description: "PTC entry" },
+      { name: "read_file", description: "Read" },
+      { name: "write_file", description: "Write" },
+      { name: "shell", description: "Run a command" },
+      { name: "terminal_open", description: "Open a terminal" },
+    ];
+    const restricted = new Set<string>();
+    const visible = () => definitions.filter((tool) => !restricted.has(tool.name));
+    const root = {
+      getAll: () => visible(),
+      bindings: () => visible(),
+    };
+    const tools = makeFakeTools({ definitions });
+    tools.selectBaseRoot = () => root;
+    // Like the real PTC root, bindings already omit tools denied by its own
+    // scope; names(agent).known is the registry roster before visibility.
+    tools.names = () => ({ known: new Set(definitions.map((tool) => tool.name)) });
+    (tools as ToolRuntimeLike).restrict = (filter) => {
+      for (const name of filter.deny ?? []) restricted.add(name);
+      return () => {
+        for (const name of filter.deny ?? []) restricted.delete(name);
+      };
+    };
+    const { ctx, state } = makeContext(config(), tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    const agent = makeAgent("ptc-restricted");
+    (agent.ctx as { get: (name: string) => unknown }).get = (name) =>
+      name === "tools" ? tools : undefined;
+    state.emit("agent/created", agent);
+    expect([...restricted].sort()).toEqual(["read_file", "write_file"]);
+    expect(visible().map((tool) => tool.name)).not.toContain("read_file");
+    const enter = {
+      kind: "enter",
+      messages: [] as Array<{ id: string; content: Array<{ text: string }>; source: unknown }>,
+    };
+    const first = (await runtime.onPreStep({ agent }, async () => enter)) as typeof enter;
+    const entries = readCatalogEntries(first.messages[0]?.source);
+    expect(entries?.map((entry) => entry.title)).toEqual(["Files"]);
+    expect(entries?.[0]?.tools).toEqual(["read_file", "write_file"]);
+    expect(runtime.openGroup(agent, "Files").tools).toEqual(["read_file", "write_file"]);
+    expect(runtime.hiddenForAgent(agent).has("read_file")).toBe(false);
+    expect(runtime.hiddenForAgent(agent).has("shell")).toBe(false);
+    expect(runtime.hiddenForAgent(agent).has("terminal_open")).toBe(false);
+    runtime.dispose();
+  });
+
   it("opens an on-demand group and exposes its tools", () => {
     const tools = makeFakeTools();
     const { ctx, state } = makeContext(config(), tools, {});
