@@ -11,10 +11,6 @@
     "tools"
   ],
   "license": "MIT",
-  "publishConfig": {
-    "access": "public",
-    "provenance": true
-  },
   "files": [
     "lib/",
     "locale/*.json",
@@ -37,6 +33,10 @@
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
     "build": "vp pack",
     "typecheck": "vp check",
@@ -47,7 +47,7 @@
     "test:watch": "vp test",
     "check": "vp check && vp test run && vp pack",
     "watch": "vp pack --watch",
-    "release:patch": "pnpm version patch --git-tag-version --no-git-checks"
+    "release:patch": "pnpm version patch --git-tag-version --no-git-checks && git push --follow-tags"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
