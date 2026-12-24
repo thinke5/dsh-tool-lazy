@@ -2,13 +2,29 @@
 
 让 DeepSeek Harness（DSH 0.3/0.4）只向模型展示常用工具，需要时再按组加载其他工具。
 
-|                         工具懒加载概览                          |                            插件设置                             |                         编辑分组方案                          |
-| :-------------------------------------------------------------: | :-------------------------------------------------------------: | :-----------------------------------------------------------: |
-| [![工具懒加载概览](docs/images/main.jpg)](docs/images/main.jpg) | [![插件设置](docs/images/setting.jpg)](docs/images/setting.jpg) | [![编辑分组方案](docs/images/edit.jpg)](docs/images/edit.jpg) |
+|                                                                                 工具懒加载概览                                                                                  |                                                                                    插件设置                                                                                     |                                                                                 编辑分组方案                                                                                  |
+| :-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------: |
+| [![工具懒加载概览](https://raw.githubusercontent.com/thinke5/dsh-tool-lazy/main/docs/images/main.jpg)](https://github.com/thinke5/dsh-tool-lazy/blob/main/docs/images/main.jpg) | [![插件设置](https://raw.githubusercontent.com/thinke5/dsh-tool-lazy/main/docs/images/setting.jpg)](https://github.com/thinke5/dsh-tool-lazy/blob/main/docs/images/setting.jpg) | [![编辑分组方案](https://raw.githubusercontent.com/thinke5/dsh-tool-lazy/main/docs/images/edit.jpg)](https://github.com/thinke5/dsh-tool-lazy/blob/main/docs/images/edit.jpg) |
 
-## 本地安装
+## 安装
 
-使用 Node.js 26.13.1+ 和 pnpm 11，在仓库根目录运行 `pnpm install` 和 `pnpm run check`。将构建后的本地包挂载到 DSH，宿主通过 [cordis.patch.yml](cordis.patch.yml) 启用插件。此包未发布到 npm。
+在已安装 DSH CLI 的环境中，将插件安装到指定 profile：
+
+```bash
+dsh plugin --profile <profile> add @thinke5/dsh-tool-lazy
+```
+
+Web：
+
+```bash
+dsh plugin --profile web add @thinke5/dsh-tool-lazy
+```
+
+桌面端：
+
+```bash
+dsh plugin --profile desktop add @thinke5/dsh-tool-lazy
+```
 
 ## 配置第一个按需组
 
