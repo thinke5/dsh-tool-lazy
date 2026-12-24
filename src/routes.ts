@@ -113,7 +113,7 @@ export function registerRoutes(deps: RouteDeps): () => void {
 }
 
 /**
- * Read one preset's tool schemas through a revision lease. DSH 0.3 returns a
+ * Read one preset's tool schemas through a revision lease. The Host returns a
  * Promise and exposes schemas only on the leased scope key.
  */
 async function presetToolSchemas(

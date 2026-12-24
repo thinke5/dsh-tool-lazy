@@ -207,7 +207,7 @@ export function presetListOf(presets: AgentPresetsLike | undefined): PresetDescr
   return presetListFromDefinitions(presets);
 }
 
-/** Async variant for DSH 0.3 hosts where presets.list() resolves a Promise. */
+/** Async variant for hosts where presets.list() resolves a Promise. */
 export async function presetListOfAsync(
   presets: AgentPresetsLike | undefined,
 ): Promise<PresetDescriptorLike[]> {
@@ -243,7 +243,7 @@ function plainRecord(value: unknown): Record<string, unknown> | undefined {
 function descriptorFrom(value: unknown, fallbackId?: string): PresetDescriptorLike | undefined {
   const record = plainRecord(value);
   if (record === undefined) return undefined;
-  // DSH 0.3 stores { config: { id, name, description }, ... } inside definitions.
+  // The Host stores { config: { id, name, description }, ... } inside definitions.
   const nested = plainRecord(record.config) ?? record;
   const id = typeof nested.id === "string" ? nested.id : fallbackId;
   if (id === undefined || id.length === 0) return undefined;

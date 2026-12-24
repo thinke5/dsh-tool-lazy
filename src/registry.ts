@@ -1,5 +1,5 @@
 /**
- * Tools registry compatibility layer for DSH 0.3.x.
+ * Tools registry compatibility layer for the DSH Tools service.
  *
  * tools.restrict() only hides inherited (global / preset) registrations. Tools
  * registered in an Agent's own scope (for example subagent or schedule tools)

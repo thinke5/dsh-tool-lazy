@@ -2,6 +2,8 @@
 
 ## [未发布]
 
+兼容 DSH 0.4：`engines.dsh` 放宽为 `>=0.3.0-rc.1 <0.5.0-0`。已对照 0.4.0-alpha.1 的 tools、agentPresets、systemPrompt 与 session 接口确认所用宿主 API 仍然可用。
+
 **升级前请检查禁用规则。** 旧配置中预设级的 `disabledTools` 会被忽略。请把禁用项移到对应分组；若只有部分预设需要禁用，请为它们单独建方案。旧分组还需补齐描述才能保存。
 
 - 分组可通过 `promptSections` 撤回不再适用的系统提示段，支持[自动匹配和自定义映射](docs/configuration.md)。
