@@ -10,7 +10,15 @@
     "preset",
     "tools"
   ],
+  "homepage": "https://github.com/thinke5/dsh-tool-lazy",
+  "bugs": {
+    "url": "https://github.com/thinke5/dsh-tool-lazy/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thinke5/dsh-tool-lazy.git"
+  },
   "files": [
     "lib/",
     "locale/*.json",
