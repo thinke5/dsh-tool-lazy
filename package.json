@@ -1,6 +1,6 @@
 {
   "name": "@thinke5/dsh-tool-lazy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DeepSeek Harness plugin: organize tools into reusable schemes per preset, load on demand, and reduce the tool surface models see.",
   "keywords": [
     "context",
@@ -11,6 +11,10 @@
     "tools"
   ],
   "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "files": [
     "lib/",
     "locale/*.json",
@@ -42,7 +46,8 @@
     "test": "vp test run",
     "test:watch": "vp test",
     "check": "vp check && vp test run && vp pack",
-    "watch": "vp pack --watch"
+    "watch": "vp pack --watch",
+    "release:patch": "pnpm version patch --git-tag-version --no-git-checks"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
