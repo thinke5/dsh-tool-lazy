@@ -6,6 +6,7 @@ import {
   fetchLocalHeat,
   fetchSnapshot,
   saveConfig,
+  savePresetBinding,
   suggestGroup,
   suggestScheme,
 } from "../src/client/api.js";
@@ -380,9 +381,13 @@ describe("client draft model", () => {
     expect(messages).toContain('tool "read_file" is already in group "Read"');
     expect(messages).toContain('disabled tool "nope" does not belong to this group');
     expect(messages).toContain("group description is required");
-    const host = validateConfig(broken, known).map((issue) => issue.message);
-    for (const message of host) expect(messages).toContain(message);
-    expect(messages.length).toBe(host.length);
+    expect(issues).toEqual(validateConfig(broken, known));
+    expect(issues).toContainEqual({
+      schemeId: "s1",
+      groupId: "g3",
+      path: "schemes[s1].groups[g3].title",
+      message: "group title is required",
+    });
   });
 
   it("clears only unavailable tools in the draft, keeping order, groups and settings", () => {
@@ -590,10 +595,33 @@ describe("client API", () => {
     const config = configOf();
     const { fetchImpl, calls } = fakeFetch(() => jsonResponse({ ok: true, revision: 5, config }));
     const saved = await saveConfig(4, config, fetchImpl);
-    expect(saved).toEqual({ revision: 5, config });
+    expect(saved).toEqual({ revision: 5, config, applied: true });
     expect(calls[0]?.url).toBe("/api/tool-lazy/save");
     expect(calls[0]?.init?.method).toBe("POST");
     expect(JSON.parse(bodyOf(calls[0]?.init?.body))).toEqual({ revision: 4, config });
+  });
+
+  it("keeps committed revisions and bindings when application fails", async () => {
+    const config = configOf();
+    const presetBindings = { p: { schemeId: "s1" } };
+    const { fetchImpl } = fakeFetch(() =>
+      jsonResponse({
+        ok: true,
+        revision: 5,
+        config,
+        presetBindings,
+        applied: false,
+      }),
+    );
+    await expect(saveConfig(4, config, fetchImpl)).resolves.toEqual({
+      revision: 5,
+      config,
+      applied: false,
+    });
+    await expect(savePresetBinding("p", "s1", null, fetchImpl)).resolves.toMatchObject({
+      presetBindings,
+      applied: false,
+    });
   });
 
   it("exposes revision, issues, and code on failed saves", async () => {

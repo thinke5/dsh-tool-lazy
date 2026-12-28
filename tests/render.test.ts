@@ -110,6 +110,20 @@ describe("settings page", () => {
     expect(page).not.toContain("terminal_send");
   });
 
+  it("announces a committed save even when runtime refresh failed", async () => {
+    await loadPage();
+    await clickInstance(buttonText("清理不可用工具"));
+    await clickInstance(buttonText("确认清理"));
+    const config = draftOf();
+    config.schemes[0].groups[0].toolNames = ["read_file"];
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ ok: true, applied: false, revision: 4, config }),
+    );
+    await clickInstance(buttonText("保存"));
+    expect(pageText()).toContain("已保存，但运行时刷新失败");
+    expect(buttonText("保存").props.disabled).toBe(true);
+  });
+
   it("confirms before cleaning all unavailable tools", async () => {
     await loadPage();
     await clickInstance(buttonText("清理不可用工具"));

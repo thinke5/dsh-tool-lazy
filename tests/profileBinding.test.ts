@@ -85,7 +85,7 @@ function setupRoutes(opts: { sharedPath: string; patchPath: string }) {
     );
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
-  return { store, bindingStore, call, dispose, effective: () => current };
+  return { store, bindingStore, runtime, call, dispose, effective: () => current };
 }
 
 describe("PresetBindingStore (profile cordis.patch.yml)", () => {
@@ -137,6 +137,42 @@ describe("PresetBindingStore (profile cordis.patch.yml)", () => {
 });
 
 describe("shared schemes + per-profile bindings", () => {
+  it("does not commit a revision when profile bindings cannot be read", async () => {
+    const patchPath = join(dir, "cordis.patch.yml");
+    const profile = setupRoutes({ sharedPath: join(dir, "shared.json"), patchPath });
+    await writeFile(patchPath, "invalid: true");
+    const body = { revision: 0, config: globalConfig() };
+    const failed = await profile.call("/api/tool-lazy/save", body);
+    expect(failed).toMatchObject({ status: 500, body: { error: { code: "binding-read-failed" } } });
+    expect((await profile.store.read()).revision).toBe(0);
+    await writeFile(patchPath, "[]");
+    const retry = await profile.call("/api/tool-lazy/save", body);
+    expect(retry.body).toMatchObject({ ok: true, revision: 1, applied: true });
+  });
+
+  it("reports both commits even if runtime refresh fails", async () => {
+    const profile = setupRoutes({
+      sharedPath: join(dir, "shared.json"),
+      patchPath: join(dir, "patch.yml"),
+    });
+    profile.runtime.refresh = () => {
+      throw new Error("refresh failed");
+    };
+    const saved = await profile.call("/api/tool-lazy/save", {
+      revision: 0,
+      config: globalConfig(),
+    });
+    expect(saved.body).toMatchObject({ ok: true, applied: false, ...(await profile.store.read()) });
+    expect(saved.body).not.toHaveProperty("configEffective");
+    const bound = await profile.call("/api/tool-lazy/binding", { presetId: "p", schemeId: "s1" });
+    expect(bound.body).toMatchObject({
+      ok: true,
+      applied: false,
+      presetBindings: { p: { schemeId: "s1" } },
+    });
+    expect(await profile.bindingStore.read()).toEqual(bound.body.presetBindings);
+  });
+
   it("keeps bindings isolated per profile and ignores legacy global presets", async () => {
     const sharedPath = join(dir, "tool-lazy.json");
     const legacy = { ...globalConfig(), presets: { legacyP: { schemeId: "s1" } } };

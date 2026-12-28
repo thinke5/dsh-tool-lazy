@@ -20,6 +20,7 @@ import {
 import type { LocalStatsStore } from "./stats.js";
 import { schemaSnapshot } from "./snapshot.js";
 import {
+  errorMessageOf,
   validateConfig,
   withPresetBindings,
   type PresetBinding,
@@ -42,16 +43,15 @@ export interface RouteDeps {
   reload?: (config: ToolLazyConfig) => void;
 }
 
-/** Keep runtime policy in sync with shared config + this profile's bindings. */
-export async function reloadEffectiveConfig(deps: RouteDeps): Promise<ToolLazyConfig> {
-  const [stored, bindings] = await Promise.all([
-    deps.store.read(),
-    deps.bindingStore?.read() ?? Promise.resolve({}),
-  ]);
-  const effective = withPresetBindings(stored.config, bindings);
-  deps.reload?.(effective);
-  deps.runtime.refresh();
-  return effective;
+// 写入已经提交。运行时失败不能让客户端丢掉新版本号或重复提交。
+function applySavedConfig(deps: RouteDeps, effective: ToolLazyConfig): boolean {
+  try {
+    deps.reload?.(effective);
+    deps.runtime.refresh();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function json(value: unknown, status = 200): Response {
@@ -117,8 +117,20 @@ export function registerRoutes(deps: RouteDeps): () => void {
   };
 
   register(`${API_PREFIX}/snapshot`, ["GET"], () => handleSnapshot(deps));
-  register(`${API_PREFIX}/save`, ["POST"], (request) => handleSave(deps, request));
-  register(`${API_PREFIX}/binding`, ["POST"], (request) => handleBinding(deps, request));
+  // 两个端点都更新同一个运行时；预读的另一份配置不能被本地并发请求覆盖。
+  let pending = Promise.resolve();
+  const enqueue = (write: () => Promise<Response>) => {
+    const response = pending.then(write);
+    pending = response.then(
+      () => undefined,
+      () => undefined,
+    );
+    return response;
+  };
+  register(`${API_PREFIX}/save`, ["POST"], (request) => enqueue(() => handleSave(deps, request)));
+  register(`${API_PREFIX}/binding`, ["POST"], (request) =>
+    enqueue(() => handleBinding(deps, request)),
+  );
   register(`${API_PREFIX}/suggest`, ["POST"], (request) => handleSuggest(deps, request));
   register(`${API_PREFIX}/heat`, ["GET"], (request) => handleHeat(deps, request));
   return () => {
@@ -268,13 +280,19 @@ async function handleSave(deps: RouteDeps, request: Request): Promise<Response> 
   if (issues.length > 0) {
     return fail(422, "invalid-config", "configuration is invalid", { issues });
   }
+  let bindings;
+  try {
+    bindings = (await deps.bindingStore?.read()) ?? {};
+  } catch (error) {
+    return fail(500, "binding-read-failed", errorMessageOf(error));
+  }
   let saved;
   try {
     // Never persist or echo client-sent bindings from the shared save endpoint.
     const normalized: ToolLazyConfig = { ...config, presets: {} };
     saved = await deps.store.save(revision, normalized);
   } catch (error) {
-    return fail(500, "write-failed", error instanceof Error ? error.message : String(error));
+    return fail(500, "write-failed", errorMessageOf(error));
   }
   if (!saved.ok) {
     return fail(
@@ -286,13 +304,9 @@ async function handleSave(deps: RouteDeps, request: Request): Promise<Response> 
       },
     );
   }
-  const effective = await reloadEffectiveConfig(deps);
-  return json({
-    ok: true,
-    revision: saved.revision,
-    config: saved.config,
-    configEffective: effective,
-  });
+  const effective = withPresetBindings(saved.config, bindings);
+  const applied = applySavedConfig(deps, effective);
+  return json({ ...saved, applied, ...(applied ? { configEffective: effective } : {}) });
 }
 
 async function handleBinding(deps: RouteDeps, request: Request): Promise<Response> {
@@ -324,29 +338,31 @@ async function handleBinding(deps: RouteDeps, request: Request): Promise<Respons
     return fail(400, "bad-request", "expectedSchemeId must be a string or null");
   }
 
-  const stored = await deps.store.read();
+  let stored;
+  try {
+    stored = await deps.store.read("write");
+  } catch (error) {
+    return fail(500, "config-read-failed", errorMessageOf(error));
+  }
   if (schemeId !== null && !stored.config.schemes.some((item) => item.id === schemeId)) {
     return fail(422, "scheme-not-found", `scheme "${schemeId}" is not saved`, { schemeId });
   }
 
+  let result;
   try {
-    const result = await deps.bindingStore.update(presetId, schemeId, expectedSchemeId);
-    if (!result.ok) {
-      return fail(409, "binding-conflict", "preset binding was changed elsewhere", {
-        presetId,
-        currentSchemeId: result.currentSchemeId ?? null,
-        presetBindings: result.bindings,
-      });
-    }
-    await reloadEffectiveConfig(deps);
-    return json({ ok: true, presetId, schemeId, presetBindings: result.bindings });
+    result = await deps.bindingStore.update(presetId, schemeId, expectedSchemeId);
   } catch (error) {
-    return fail(
-      500,
-      "binding-write-failed",
-      error instanceof Error ? error.message : String(error),
-    );
+    return fail(500, "binding-write-failed", errorMessageOf(error));
   }
+  if (!result.ok) {
+    return fail(409, "binding-conflict", "preset binding was changed elsewhere", {
+      presetId,
+      currentSchemeId: result.currentSchemeId ?? null,
+      presetBindings: result.bindings,
+    });
+  }
+  const applied = applySavedConfig(deps, withPresetBindings(stored.config, result.bindings));
+  return json({ ok: true, applied, presetId, schemeId, presetBindings: result.bindings });
 }
 
 async function handleSuggest(deps: RouteDeps, request: Request): Promise<Response> {

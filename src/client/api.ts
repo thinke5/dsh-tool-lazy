@@ -171,7 +171,7 @@ export async function saveConfig(
   revision: number,
   config: ToolLazyConfig,
   fetchImpl: FetchLike = fetch,
-): Promise<{ revision: number; config: ToolLazyConfig }> {
+): Promise<{ revision: number; config: ToolLazyConfig; applied: boolean }> {
   const body = asRecord(
     await requestJson(fetchImpl, `${API_PREFIX}/save`, {
       method: "POST",
@@ -182,7 +182,11 @@ export async function saveConfig(
   if (body === undefined || body.ok !== true || typeof body.revision !== "number") {
     throw new ApiError(500, "bad-save", "save response is invalid");
   }
-  return { revision: body.revision, config: body.config as ToolLazyConfig };
+  return {
+    revision: body.revision,
+    config: body.config as ToolLazyConfig,
+    applied: body.applied !== false,
+  };
 }
 
 export async function savePresetBinding(
@@ -193,6 +197,7 @@ export async function savePresetBinding(
 ): Promise<{
   presetId: string;
   schemeId: string | null;
+  applied: boolean;
   presetBindings: Record<string, PresetBinding>;
 }> {
   const body = asRecord(
@@ -212,6 +217,7 @@ export async function savePresetBinding(
   return {
     presetId: typeof body.presetId === "string" ? body.presetId : presetId,
     schemeId: typeof body.schemeId === "string" ? body.schemeId : null,
+    applied: body.applied !== false,
     presetBindings: body.presetBindings as Record<string, PresetBinding>,
   };
 }

@@ -355,7 +355,7 @@ export function App() {
       const saved = await savePresetBinding(presetId, schemeId, expected);
       bindingsVersion.current++;
       setPresetBindings(saved.presetBindings);
-      setBindingNotice(tr("presetSaved"));
+      setBindingNotice(tr(saved.applied ? "presetSaved" : "savedNotApplied"));
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         setBindingError(tr("presetConflict"));
@@ -502,11 +502,11 @@ export function App() {
     setNotice(undefined);
     const bindingVersionBeforeSave = bindingsVersion.current;
     try {
-      const saved = await saveConfig(revision, draft);
+      const { applied, ...saved } = await saveConfig(revision, draft);
       setRevision(saved.revision);
       setDraft(loadDraft(saved).draft);
       setSnapshot({ ...snapshot, ...saved });
-      setNotice({ key: "saved" });
+      setNotice({ key: applied ? "saved" : "savedNotApplied" });
       try {
         const snap = await fetchSnapshot();
         if (bindingVersionBeforeSave === bindingsVersion.current) {
@@ -591,7 +591,7 @@ export function App() {
     setShowErrors(true);
     const field = !issue.groupId
       ? ".tl_title_input"
-      : issue.message === "group description is required"
+      : issue.path.endsWith(".description")
         ? ".tl_group_desc"
         : issue.message === "group has no tools"
           ? ".tl_add_row select"
@@ -1029,7 +1029,7 @@ export function App() {
     const groupIssues = showErrors
       ? editorIssues.filter((issue) => issue.groupId === group.id)
       : [];
-    const invalid = groupIssues.some((issue) => issue.message === "group description is required");
+    const invalid = groupIssues.some((issue) => issue.path.endsWith(".description"));
     const otherGroups = scheme.groups.filter((item) => item.id !== group.id);
     const availableForAdd = allToolNames.filter((name) => !group.toolNames.includes(name));
     const rowKeyBase = scheme.id + ":" + group.id + ":";
@@ -1106,7 +1106,7 @@ export function App() {
           </button>
           <input
             maxLength={MAX_GROUP_TITLE}
-            aria-invalid={groupIssues.some((issue) => issue.path.endsWith(":title"))}
+            aria-invalid={groupIssues.some((issue) => issue.path.endsWith(".title"))}
             className="tl_input tl_group_title"
             value={group.title}
             placeholder={tr("groupNamePlaceholder")}

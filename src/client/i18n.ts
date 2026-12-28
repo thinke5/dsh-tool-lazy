@@ -19,6 +19,7 @@ export const zh = {
   save: "保存",
   saving: "保存中…",
   saved: "已保存",
+  savedNotApplied: "已保存，但运行时刷新失败。请重启 DSH 以应用修改。",
   unsaved: "有未保存的修改",
   conflict: "配置已在别处被修改（当前版本 {revision}），请重新加载后再试。",
   saveFailed: "保存失败",
@@ -252,6 +253,7 @@ export const en: Record<keyof typeof zh, string> = {
   save: "Save",
   saving: "Saving…",
   saved: "Saved",
+  savedNotApplied: "Saved, but the runtime failed to refresh. Restart DSH to apply the changes.",
   unsaved: "Unsaved changes",
   conflict:
     "The configuration was changed elsewhere (current revision {revision}). Reload and try again.",

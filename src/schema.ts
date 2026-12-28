@@ -54,6 +54,8 @@ export interface ToolLazyConfig {
 }
 
 export interface ValidationIssue {
+  schemeId: string;
+  groupId?: string;
   path: string;
   message: string;
 }
@@ -313,65 +315,53 @@ export function validateConfig(
   const schemeIds = new Set<string>();
   const schemeTitles = new Set<string>();
   for (const scheme of config.schemes) {
-    if (schemeIds.has(scheme.id))
-      issues.push({ path: `schemes[${scheme.id}]`, message: "duplicate scheme id" });
+    const schemePath = `schemes[${scheme.id}]`;
+    const schemeIssue = (message: string, field?: "title") => {
+      issues.push({
+        schemeId: scheme.id,
+        path: field ? `${schemePath}.${field}` : schemePath,
+        message,
+      });
+    };
+    if (schemeIds.has(scheme.id)) schemeIssue("duplicate scheme id");
     schemeIds.add(scheme.id);
     const titleKey = scheme.title.trim().toLowerCase();
-    if (titleKey.length === 0)
-      issues.push({ path: `schemes[${scheme.id}].title`, message: "scheme title is required" });
-    if (schemeTitles.has(titleKey))
-      issues.push({ path: `schemes[${scheme.id}].title`, message: "duplicate scheme title" });
+    if (!titleKey) schemeIssue("scheme title is required", "title");
+    if (schemeTitles.has(titleKey)) schemeIssue("duplicate scheme title", "title");
     schemeTitles.add(titleKey);
 
     const groupIds = new Set<string>();
     const groupTitles = new Set<string>();
     const assigned = new Map<string, string>();
     for (const group of scheme.groups) {
-      if (groupIds.has(group.id))
+      const groupPath = `${schemePath}.groups[${group.id}]`;
+      const groupIssue = (message: string, field?: "title" | "description" | "disabledTools") => {
         issues.push({
-          path: `schemes[${scheme.id}].groups[${group.id}]`,
-          message: "duplicate group id",
+          schemeId: scheme.id,
+          groupId: group.id,
+          path: field ? `${groupPath}.${field}` : groupPath,
+          message,
         });
+      };
+      if (groupIds.has(group.id)) groupIssue("duplicate group id");
       groupIds.add(group.id);
-      const titleKeyGroup = group.title.trim().toLowerCase();
-      if (titleKeyGroup.length === 0)
-        issues.push({
-          path: `schemes[${scheme.id}].groups[${group.id}].title`,
-          message: "group title is required",
-        });
-      if (groupTitles.has(titleKeyGroup))
-        issues.push({
-          path: `schemes[${scheme.id}].groups[${group.id}].title`,
-          message: "duplicate group title",
-        });
-      groupTitles.add(titleKeyGroup);
-      if ((group.description ?? "").trim().length === 0)
-        issues.push({
-          path: `schemes[${scheme.id}].groups[${group.id}].description`,
-          message: "group description is required",
-        });
-      if (group.toolNames.length === 0)
-        issues.push({
-          path: `schemes[${scheme.id}].groups[${group.id}]`,
-          message: "group has no tools",
-        });
+      const groupTitle = group.title.trim().toLowerCase();
+      if (!groupTitle) groupIssue("group title is required", "title");
+      if (groupTitles.has(groupTitle)) groupIssue("duplicate group title", "title");
+      groupTitles.add(groupTitle);
+      if (!group.description?.trim()) groupIssue("group description is required", "description");
+      if (!group.toolNames.length) groupIssue("group has no tools");
       for (const toolName of group.toolNames) {
         const previous = assigned.get(toolName);
         if (previous !== undefined) {
-          issues.push({
-            path: `schemes[${scheme.id}].groups[${group.id}]`,
-            message: `tool "${toolName}" is already in group "${previous}"`,
-          });
+          groupIssue(`tool "${toolName}" is already in group "${previous}"`);
         } else {
           assigned.set(toolName, group.title);
         }
       }
       for (const disabled of group.disabledTools ?? []) {
         if (!group.toolNames.includes(disabled)) {
-          issues.push({
-            path: `schemes[${scheme.id}].groups[${group.id}].disabledTools`,
-            message: `disabled tool "${disabled}" does not belong to this group`,
-          });
+          groupIssue(`disabled tool "${disabled}" does not belong to this group`, "disabledTools");
         }
       }
     }

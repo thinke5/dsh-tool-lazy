@@ -430,12 +430,7 @@ export function applyGeneratedScheme(
   return next;
 }
 
-export interface DraftIssue {
-  schemeId?: string;
-  groupId?: string;
-  path: string;
-  message: string;
-}
+export { validateConfig as validateDraft, type ValidationIssue as DraftIssue } from "../schema.js";
 
 export interface GroupedToolView {
   name: string;
@@ -523,96 +518,6 @@ export function schemeStats(
     effective: always + ondemand + loose,
     inactive: off + groupDisabled,
   };
-}
-
-/**
- * Client-side mirror of the Host validation so the save button can explain
- * problems before a request is sent.
- */
-export function validateDraft(
-  draft: ToolLazyConfig,
-  _knownTools?: ReadonlySet<string>,
-): DraftIssue[] {
-  const issues: DraftIssue[] = [];
-  const schemeIds = new Set<string>();
-  const schemeTitles = new Set<string>();
-  for (const scheme of draft.schemes) {
-    if (schemeIds.has(scheme.id))
-      issues.push({
-        schemeId: scheme.id,
-        path: `scheme:${scheme.id}`,
-        message: "duplicate scheme id",
-      });
-    schemeIds.add(scheme.id);
-    const titleKey = scheme.title.trim().toLowerCase();
-    if (titleKey.length === 0)
-      issues.push({
-        schemeId: scheme.id,
-        path: `scheme:${scheme.id}:title`,
-        message: "scheme title is required",
-      });
-    if (schemeTitles.has(titleKey))
-      issues.push({
-        schemeId: scheme.id,
-        path: `scheme:${scheme.id}:title`,
-        message: "duplicate scheme title",
-      });
-    schemeTitles.add(titleKey);
-    const groupIds = new Set<string>();
-    const groupTitles = new Set<string>();
-    const assigned = new Map<string, string>();
-    for (const group of scheme.groups) {
-      const location = { schemeId: scheme.id, groupId: group.id };
-      if (groupIds.has(group.id))
-        issues.push({ ...location, path: `group:${group.id}`, message: "duplicate group id" });
-      groupIds.add(group.id);
-      const groupTitleKey = group.title.trim().toLowerCase();
-      if (groupTitleKey.length === 0)
-        issues.push({
-          ...location,
-          path: `group:${group.id}:title`,
-          message: "group title is required",
-        });
-      if (groupTitles.has(groupTitleKey))
-        issues.push({
-          ...location,
-          path: `group:${group.id}:title`,
-          message: "duplicate group title",
-        });
-      groupTitles.add(groupTitleKey);
-      if ((group.description ?? "").trim().length === 0)
-        issues.push({
-          ...location,
-          path: `group:${group.id}:description`,
-          message: "group description is required",
-        });
-      if (group.toolNames.length === 0) {
-        issues.push({ ...location, path: `group:${group.id}`, message: "group has no tools" });
-      }
-      for (const toolName of group.toolNames) {
-        const previous = assigned.get(toolName);
-        if (previous !== undefined) {
-          issues.push({
-            ...location,
-            path: `group:${group.id}`,
-            message: `tool "${toolName}" is already in group "${previous}"`,
-          });
-        } else {
-          assigned.set(toolName, group.title);
-        }
-      }
-      for (const disabled of group.disabledTools ?? []) {
-        if (!group.toolNames.includes(disabled)) {
-          issues.push({
-            ...location,
-            path: `group:${group.id}`,
-            message: `disabled tool "${disabled}" does not belong to this group`,
-          });
-        }
-      }
-    }
-  }
-  return issues;
 }
 
 /** Drag-start payload shared by tool and group drags. */
