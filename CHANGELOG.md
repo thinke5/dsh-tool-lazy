@@ -2,6 +2,13 @@
 
 ## [未发布]
 
+### 按 profile 保存 Agent 预设绑定（不兼容旧绑定）
+
+**升级后请重新选择方案。** Agent 预设与方案的绑定不再保存在全局 `tool-lazy.json` 中，旧配置里的 `config.presets` 会被忽略、不迁移。
+
+- 方案仍在全局共享（草稿 + 手动保存）；预设选择哪个方案按 profile 隔离，保存在当前 profile 的 `cordis.patch.yml` 中插件的 `config.presets` 下。
+- 预设方案选择后立即保存，不进入草稿；「保存」按钮只负责方案，移到「分组方案」标题旁。
+
 兼容 DSH 0.4：`engines.dsh` 放宽为 `>=0.3.0-rc.1 <0.5.0-0`。已对照 0.4.0-alpha.1 的 tools、agentPresets、systemPrompt 与 session 接口确认所用宿主 API 仍然可用。
 
 **升级前请检查禁用规则。** 旧配置中预设级的 `disabledTools` 会被忽略。请把禁用项移到对应分组；若只有部分预设需要禁用，请为它们单独建方案。旧分组还需补齐描述才能保存。

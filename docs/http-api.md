@@ -4,8 +4,17 @@
 
 ## 修改配置
 
-1. `GET /snapshot` 取得 `revision` 和 `config`。查预设工具用 `presetTools`，校验工具名用 `knownTools`；`tools` 仅含全局工具。排查会话状态看 `diagnostics` 中的 `hidden` 和 `opened`。
-2. `POST /save` 发送 `{ revision, config }`，其中 `config` 是[完整配置](configuration.md)，不是局部补丁。成功后立即生效，后续编辑以返回的 `revision` 和 `config` 为准。
+1. `GET /snapshot` 取得 `revision`、`config`（共享方案）和 `presetBindings`（当前 profile 绑定）。查预设工具用 `presetTools`，校验工具名用 `knownTools`；`tools` 仅含全局工具。排查会话状态看 `diagnostics` 中的 `hidden` 和 `opened`。
+2. `POST /save` 发送 `{ revision, config }`，只保存共享方案与通用设置（`config.presets` 会被忽略），成功后立即生效，不改动任何 profile 的绑定。
+
+## 即时保存当前 profile 的预设绑定
+
+`POST /binding` 发送 `{ presetId, schemeId, expectedSchemeId? }`：`schemeId` 为字符串时绑定到已保存的方案，为 `null` 或空字符串时解除绑定。`expectedSchemeId` 可选，用于防止覆盖其他窗口刚做的修改（传当前已知的方案 ID 或 `null`）。
+
+- 成功返回 `{ ok: true, presetId, schemeId, presetBindings }`，写入当前 profile 的 `cordis.patch.yml` 并刷新运行时，不改变全局 `revision`。
+- `409 binding-conflict`：绑定已被其他操作修改，响应带 `currentSchemeId` 和最新 `presetBindings`，刷新后重试。
+- `422 scheme-not-found`：目标方案尚未保存或已被删除；请先保存方案。
+- `500 binding-write-failed`：profile 的 `cordis.patch.yml` 解析失败或写入失败（原文件不会被破坏）。
 
 - `409 conflict`：重新取快照，将改动合并到最新配置。不要只替换版本号重试，否则会覆盖别人的修改。
 - `422 invalid-config`：按 `issues` 中的 `path` 和 `message` 修正配置。

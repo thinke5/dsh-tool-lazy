@@ -1,12 +1,15 @@
 # 配置与统计
 
-数据目录取 `DSH_HOME`，默认 `~/.dsh`。用 `DSH_TOOL_LAZY_CONFIG` 和 `DSH_TOOL_LAZY_STATS` 可分别指定配置文件 `tool-lazy.json` 和统计文件 `tool-lazy-stats.json` 的完整路径。
+数据分两层保存：
+
+- **共享方案与通用设置**：`DSH_HOME`（默认 `~/.dsh`）下的 `tool-lazy.json`，所有 profile 共用。用 `DSH_TOOL_LAZY_CONFIG` 可指定完整路径。不兼容旧文件里的 `config.presets`。
+- **Agent 预设绑定（按 profile 生效）**：当前 profile 目录下的原生 `cordis.patch.yml`（默认 `~/.dsh/profiles/<profile>/cordis.patch.yml`，取自 `DSH_PROFILE_DIR` 或 `DSH_HOME` + `DSH_PROFILE`），写在 `id: dsh-tool-lazy` 条目的 `config.presets` 中。选择方案时立即写入，保留文件中的注释、其他插件配置和 `!!js` 表达式。
 
 **设置页意外显示为空时，先检查路径、权限和 JSON，再保存。** 读取失败会返回空配置，保存会覆盖原文件。多个进程不要同时写同一份配置，版本检查不能代替跨进程锁。
 
 ## 配置示例
 
-下面是新配置文件的完整示例。将 `my-preset` 和 `cua_run_code` 换成宿主实际的预设 ID 和工具名。修改已有配置时保留当前 `revision`，推荐通过 [HTTP 接口](http-api.md) 保存。
+下面是 `tool-lazy.json` 的完整示例。将 `cua_run_code` 换成宿主实际的工具名。修改已有配置时保留当前 `revision`，推荐通过 [HTTP 接口](http-api.md) 保存。
 
 ```json
 {
@@ -28,11 +31,23 @@
         ]
       }
     ],
-    "presets": { "my-preset": { "schemeId": "daily" } },
     "settings": { "keepAfterCompaction": 2 }
   }
 }
 ```
+
+当前 profile 的 `cordis.patch.yml` 中对应的预设绑定如下（通过设置页选择后自动写入，无需手工编辑）：
+
+```yaml
+- id: dsh-tool-lazy
+  name: "@thinke5/dsh-tool-lazy"
+  config:
+    presets:
+      my-preset:
+        schemeId: daily
+```
+
+若绑定的方案已被删除，`tool-lazy` 运行时将该预设按未绑定处理（使用全部工具）；重新保存一个存在的方案即可恢复。
 
 同一方案中，每个工具只能属于一个组。每组至少有一个工具，`disabledTools` 只能列出本组成员。`loading` 可选 `always`、`ondemand`、`off`；读取时无法识别的值按 `ondemand` 处理。
 

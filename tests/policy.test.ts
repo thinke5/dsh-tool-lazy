@@ -45,7 +45,7 @@ function config(): ToolLazyConfig {
 describe("policy resolution", () => {
   it("resolves scheme groups and ignores legacy preset disabled tools", () => {
     const legacy = config();
-    (legacy.presets.standard as unknown as { disabledTools: string[] }).disabledTools = [
+    (legacy.presets.standard! as unknown as { disabledTools: string[] }).disabledTools = [
       "web_search",
     ];
     const policy = resolvePolicy(legacy, "standard");

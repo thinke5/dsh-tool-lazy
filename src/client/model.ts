@@ -29,6 +29,8 @@ export interface HeatStat {
 export interface SnapshotData {
   revision: number;
   config: ToolLazyConfig;
+  /** Per-profile bindings from cordis.patch.yml (separate from the draft). */
+  presetBindings?: Record<string, PresetBinding>;
   presets: PresetInfo[];
   tools: Array<{ name: string; description?: string }>;
   presetTools: Record<string, Array<{ name: string; description?: string }>>;
@@ -93,8 +95,20 @@ export function parsePromptSections(raw: string): string[] {
 
 export function presetChoices(snapshot: SnapshotData): PresetInfo[] {
   const available = new Set(snapshot.presets.map((p) => p.id));
-  const saved = Object.keys(snapshot.config.presets).filter((id) => !available.has(id));
+  const saved = Object.keys(snapshot.presetBindings ?? {}).filter((id) => !available.has(id));
   return [...snapshot.presets, ...saved.map((id) => ({ id, title: id }))];
+}
+
+/** Pure update of a bindings map used after a successful immediate save. */
+export function updatePresetBindings(
+  current: Record<string, PresetBinding>,
+  presetId: string,
+  schemeId: string | undefined,
+): Record<string, PresetBinding> {
+  const next = { ...current };
+  if (schemeId === undefined) delete next[presetId];
+  else next[presetId] = { schemeId };
+  return next;
 }
 
 export function newId(prefix: string, taken: ReadonlySet<string>): string {
@@ -123,11 +137,6 @@ export function addScheme(
 export function removeScheme(draft: ToolLazyConfig, schemeId: string): ToolLazyConfig {
   const next = cloneConfig(draft);
   next.schemes = next.schemes.filter((scheme) => scheme.id !== schemeId);
-  for (const binding of Object.values(next.presets)) {
-    if (binding.schemeId === schemeId) {
-      delete binding.schemeId;
-    }
-  }
   return next;
 }
 
@@ -139,28 +148,11 @@ export function schemeById(
   return draft.schemes.find((scheme) => scheme.id === schemeId);
 }
 
-export function bindingOf(draft: ToolLazyConfig, presetId: string): PresetBinding {
-  return draft.presets[presetId] ?? {};
-}
-
-export function ensureBinding(draft: ToolLazyConfig, presetId: string): void {
-  if (draft.presets[presetId] === undefined) draft.presets[presetId] = {};
-}
-
-export function setPresetScheme(
-  draft: ToolLazyConfig,
+export function bindingOf(
+  bindings: Record<string, PresetBinding>,
   presetId: string,
-  schemeId: string | undefined,
-): ToolLazyConfig {
-  const next = cloneConfig(draft);
-  const binding = next.presets[presetId] ?? {};
-  if (schemeId === undefined) {
-    delete binding.schemeId;
-  } else {
-    binding.schemeId = schemeId;
-  }
-  next.presets[presetId] = binding;
-  return next;
+): PresetBinding {
+  return bindings[presetId] ?? {};
 }
 
 export function updateScheme(
@@ -618,17 +610,6 @@ export function validateDraft(
           });
         }
       }
-    }
-  }
-  for (const presetId of Object.keys(draft.presets)) {
-    const binding = draft.presets[presetId];
-    if (binding.schemeId === undefined || binding.schemeId === null) continue;
-    const scheme = draft.schemes.find((item) => item.id === binding.schemeId);
-    if (scheme === undefined) {
-      issues.push({
-        path: `preset:${presetId}`,
-        message: `scheme "${binding.schemeId}" does not exist`,
-      });
     }
   }
   return issues;

@@ -66,8 +66,8 @@ describe("normalizeConfig", () => {
       description: "desc",
       groups: [{ id: "g1", title: "Files", loading: "ondemand", toolNames: ["a", "b"] }],
     });
-    // Legacy preset-level disabledTools is ignored on load.
-    expect(config.presets.p1).toEqual({ schemeId: "s1" });
+    // Global config ignores legacy preset bindings entirely.
+    expect(config.presets).toEqual({});
     expect(config.settings).toEqual({
       generation: { provider: "deepseek", model: "m1" },
       keepAfterCompaction: 2,
@@ -173,7 +173,8 @@ describe("validateConfig", () => {
     const issues = validateConfig(config, new Set(["known"]));
     const messages = issues.map((issue) => issue.message);
     expect(messages).toContain("group has no tools");
-    expect(messages.some((message) => message.includes("does not exist"))).toBe(true);
+    // Scheme existence of bindings is checked at binding-save time, not in global config.
+    expect(messages.some((message) => message.includes("does not exist"))).toBe(false);
     expect(messages).not.toContain('unknown tool "in-scheme"');
     expect(missingToolNames(config, new Set(["known"]))).toEqual(["in-scheme"]);
   });

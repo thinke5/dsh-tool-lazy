@@ -11,7 +11,7 @@ import {
   type HeatRange,
   type HeatSummary,
 } from "../heat.js";
-import type { ToolLazyConfig } from "../schema.js";
+import type { PresetBinding, ToolLazyConfig } from "../schema.js";
 import type { SnapshotData } from "./model.js";
 
 export const API_PREFIX = "/api/tool-lazy";
@@ -137,6 +137,10 @@ export async function fetchSnapshot(fetchImpl: FetchLike = fetch): Promise<Snaps
   return {
     revision,
     config,
+    presetBindings:
+      asRecord(body.presetBindings) === undefined
+        ? {}
+        : (body.presetBindings as Record<string, PresetBinding>),
     presets: Array.isArray(body.presets) ? (body.presets as SnapshotData["presets"]) : [],
     tools: Array.isArray(body.tools) ? (body.tools as SnapshotData["tools"]) : [],
     presetTools:
@@ -179,6 +183,37 @@ export async function saveConfig(
     throw new ApiError(500, "bad-save", "save response is invalid");
   }
   return { revision: body.revision, config: body.config as ToolLazyConfig };
+}
+
+export async function savePresetBinding(
+  presetId: string,
+  schemeId: string | undefined,
+  expectedSchemeId?: string | null,
+  fetchImpl: FetchLike = fetch,
+): Promise<{
+  presetId: string;
+  schemeId: string | null;
+  presetBindings: Record<string, PresetBinding>;
+}> {
+  const body = asRecord(
+    await requestJson(fetchImpl, `${API_PREFIX}/binding`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        presetId,
+        schemeId: schemeId ?? null,
+        ...(expectedSchemeId === undefined ? {} : { expectedSchemeId }),
+      }),
+    }),
+  );
+  if (body === undefined || body.ok !== true || asRecord(body.presetBindings) === undefined) {
+    throw new ApiError(500, "bad-binding", "binding response is invalid");
+  }
+  return {
+    presetId: typeof body.presetId === "string" ? body.presetId : presetId,
+    schemeId: typeof body.schemeId === "string" ? body.schemeId : null,
+    presetBindings: body.presetBindings as Record<string, PresetBinding>,
+  };
 }
 
 interface SuggestBase {

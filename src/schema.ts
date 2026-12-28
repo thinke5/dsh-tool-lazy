@@ -223,6 +223,43 @@ function normalizeBinding(value: unknown): PresetBinding {
   return schemeId === undefined ? {} : { schemeId };
 }
 
+/** Normalize a standalone preset-id → binding map (from profile YAML). */
+export function normalizeBindings(value: unknown): Record<string, PresetBinding> {
+  const record = asRecord(value);
+  if (record === undefined) return {};
+  const out: Record<string, PresetBinding> = {};
+  for (const key of Object.keys(record)) {
+    const id = key.trim();
+    if (id.length === 0 || id.length > 200) continue;
+    const binding = normalizeBinding(record[key]);
+    if (binding.schemeId !== undefined) out[id] = binding;
+  }
+  return out;
+}
+
+/** Keep only bindings that point at an existing saved scheme. */
+export function effectiveBindings(
+  bindings: Record<string, PresetBinding>,
+  schemes: readonly ToolScheme[],
+): Record<string, PresetBinding> {
+  const ids = new Set(schemes.map((scheme) => scheme.id));
+  const out: Record<string, PresetBinding> = {};
+  for (const [id, binding] of Object.entries(bindings)) {
+    if (binding.schemeId !== undefined && binding.schemeId !== null && ids.has(binding.schemeId)) {
+      out[id] = { schemeId: binding.schemeId };
+    }
+  }
+  return out;
+}
+
+/** Combine shared global config with per-profile bindings for the runtime. */
+export function withPresetBindings(
+  config: ToolLazyConfig,
+  bindings: Record<string, PresetBinding>,
+): ToolLazyConfig {
+  return { ...config, presets: effectiveBindings(bindings, config.schemes) };
+}
+
 function normalizeSettings(value: unknown): ToolLazySettings {
   const record = asRecord(value);
   if (record === undefined) return {};
@@ -256,19 +293,11 @@ function normalizeSettings(value: unknown): ToolLazySettings {
 export function normalizeConfig(value: unknown): ToolLazyConfig {
   const record = asRecord(value);
   if (record === undefined) return emptyConfig();
-  const presetsRecord = asRecord(record.presets);
-  const presets: Record<string, PresetBinding> = {};
-  if (presetsRecord !== undefined) {
-    for (const key of Object.keys(presetsRecord)) {
-      const id = key.trim();
-      if (id.length === 0) continue;
-      presets[id] = normalizeBinding(presetsRecord[key]);
-    }
-  }
   return {
     version: CONFIG_VERSION,
     schemes: normalizeSchemes(record.schemes),
-    presets,
+    // Preset bindings live in the profile's cordis.patch.yml, never in global JSON.
+    presets: {},
     settings: normalizeSettings(record.settings),
   };
 }
@@ -344,18 +373,6 @@ export function validateConfig(
             message: `disabled tool "${disabled}" does not belong to this group`,
           });
         }
-      }
-    }
-  }
-  for (const presetId of Object.keys(config.presets)) {
-    const binding = config.presets[presetId];
-    if (binding.schemeId !== undefined && binding.schemeId !== null) {
-      const scheme = config.schemes.find((item) => item.id === binding.schemeId);
-      if (scheme === undefined) {
-        issues.push({
-          path: `presets[${presetId}].schemeId`,
-          message: `scheme "${binding.schemeId}" does not exist`,
-        });
       }
     }
   }

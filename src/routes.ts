@@ -5,6 +5,7 @@
  * connection fetch service (same-origin, authenticated by the host).
  */
 import { ConfigStore } from "./config.js";
+import { PresetBindingStore } from "./profileConfig.js";
 import type { ContextLike, ConnectionLike } from "./dsh.js";
 import {
   generateGroupInfo,
@@ -18,7 +19,12 @@ import {
 } from "./suggest.js";
 import type { LocalStatsStore } from "./stats.js";
 import { schemaSnapshot } from "./snapshot.js";
-import { validateConfig, type ToolLazyConfig } from "./schema.js";
+import {
+  validateConfig,
+  withPresetBindings,
+  type PresetBinding,
+  type ToolLazyConfig,
+} from "./schema.js";
 import type { AgentPresetsLike, ToolRuntimeLike } from "./dsh.js";
 import { presetListOfAsync, toolNameUniverseOf, toolSchemasOf } from "./dsh.js";
 import type { ToolLazyRuntime } from "./runtime.js";
@@ -28,11 +34,24 @@ export const API_PREFIX = "/api/tool-lazy";
 export interface RouteDeps {
   ctx: ContextLike;
   store: ConfigStore;
+  bindingStore?: PresetBindingStore;
   stats?: LocalStatsStore;
   tools: () => ToolRuntimeLike | undefined;
   presets: () => AgentPresetsLike | undefined;
   runtime: ToolLazyRuntime;
   reload?: (config: ToolLazyConfig) => void;
+}
+
+/** Keep runtime policy in sync with shared config + this profile's bindings. */
+export async function reloadEffectiveConfig(deps: RouteDeps): Promise<ToolLazyConfig> {
+  const [stored, bindings] = await Promise.all([
+    deps.store.read(),
+    deps.bindingStore?.read() ?? Promise.resolve({}),
+  ]);
+  const effective = withPresetBindings(stored.config, bindings);
+  deps.reload?.(effective);
+  deps.runtime.refresh();
+  return effective;
 }
 
 function json(value: unknown, status = 200): Response {
@@ -99,6 +118,7 @@ export function registerRoutes(deps: RouteDeps): () => void {
 
   register(`${API_PREFIX}/snapshot`, ["GET"], () => handleSnapshot(deps));
   register(`${API_PREFIX}/save`, ["POST"], (request) => handleSave(deps, request));
+  register(`${API_PREFIX}/binding`, ["POST"], (request) => handleBinding(deps, request));
   register(`${API_PREFIX}/suggest`, ["POST"], (request) => handleSuggest(deps, request));
   register(`${API_PREFIX}/heat`, ["GET"], (request) => handleHeat(deps, request));
   return () => {
@@ -156,6 +176,14 @@ async function presetToolSchemas(
 
 async function handleSnapshot(deps: RouteDeps): Promise<Response> {
   const stored = await deps.store.read();
+  let presetBindings: Record<string, PresetBinding> = {};
+  if (deps.bindingStore !== undefined) {
+    try {
+      presetBindings = await deps.bindingStore.read();
+    } catch {
+      // A malformed profile patch file should not hide saved schemes; bindings read as unbound.
+    }
+  }
   const presets = await presetListOfAsync(deps.presets());
   const byId = new Map(presets.map((preset) => [preset.id, preset]));
   const observablePresets = [...byId.keys()].sort();
@@ -201,6 +229,7 @@ async function handleSnapshot(deps: RouteDeps): Promise<Response> {
     ok: true,
     revision: stored.revision,
     config: stored.config,
+    presetBindings,
     presets: observablePresets.map((id) => {
       const preset = byId.get(id);
       return {
@@ -241,7 +270,9 @@ async function handleSave(deps: RouteDeps, request: Request): Promise<Response> 
   }
   let saved;
   try {
-    saved = await deps.store.save(revision, config);
+    // Never persist or echo client-sent bindings from the shared save endpoint.
+    const normalized: ToolLazyConfig = { ...config, presets: {} };
+    saved = await deps.store.save(revision, normalized);
   } catch (error) {
     return fail(500, "write-failed", error instanceof Error ? error.message : String(error));
   }
@@ -255,9 +286,67 @@ async function handleSave(deps: RouteDeps, request: Request): Promise<Response> 
       },
     );
   }
-  deps.reload?.(saved.config);
-  deps.runtime.refresh();
-  return json({ ok: true, revision: saved.revision, config: saved.config });
+  const effective = await reloadEffectiveConfig(deps);
+  return json({
+    ok: true,
+    revision: saved.revision,
+    config: saved.config,
+    configEffective: effective,
+  });
+}
+
+async function handleBinding(deps: RouteDeps, request: Request): Promise<Response> {
+  if (deps.bindingStore === undefined) {
+    return fail(503, "binding-unavailable", "profile binding storage is not configured");
+  }
+  const read = await readJson(request);
+  if (!read.ok) return read.response;
+  const body = asRecord(read.body);
+  if (body === undefined) return fail(400, "bad-request", "body must be an object");
+  const presetId = typeof body.presetId === "string" ? body.presetId.trim() : "";
+  if (!presetId || presetId.length > 200) return fail(400, "bad-request", "presetId is required");
+  const rawScheme = body.schemeId;
+  if (rawScheme !== undefined && rawScheme !== null && typeof rawScheme !== "string") {
+    return fail(400, "bad-request", "schemeId must be a string or null");
+  }
+  const schemeId =
+    typeof rawScheme === "string" && rawScheme.trim().length > 0 ? rawScheme.trim() : null;
+  const expectedRaw = body.expectedSchemeId;
+  const expectedSchemeId =
+    expectedRaw === undefined
+      ? undefined
+      : expectedRaw === null || expectedRaw === ""
+        ? null
+        : typeof expectedRaw === "string"
+          ? expectedRaw
+          : undefined;
+  if (expectedRaw !== undefined && expectedRaw !== null && typeof expectedRaw !== "string") {
+    return fail(400, "bad-request", "expectedSchemeId must be a string or null");
+  }
+
+  const stored = await deps.store.read();
+  if (schemeId !== null && !stored.config.schemes.some((item) => item.id === schemeId)) {
+    return fail(422, "scheme-not-found", `scheme "${schemeId}" is not saved`, { schemeId });
+  }
+
+  try {
+    const result = await deps.bindingStore.update(presetId, schemeId, expectedSchemeId);
+    if (!result.ok) {
+      return fail(409, "binding-conflict", "preset binding was changed elsewhere", {
+        presetId,
+        currentSchemeId: result.currentSchemeId ?? null,
+        presetBindings: result.bindings,
+      });
+    }
+    await reloadEffectiveConfig(deps);
+    return json({ ok: true, presetId, schemeId, presetBindings: result.bindings });
+  } catch (error) {
+    return fail(
+      500,
+      "binding-write-failed",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }
 
 async function handleSuggest(deps: RouteDeps, request: Request): Promise<Response> {

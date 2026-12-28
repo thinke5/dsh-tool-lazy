@@ -30,7 +30,7 @@ import {
   removeToolsFromGroups,
   reorderGroups,
   schemeStats,
-  setPresetScheme,
+  updatePresetBindings,
   toggleGroupToolDisabled,
   updateGroup,
   updateScheme,
@@ -116,7 +116,7 @@ describe("client draft model", () => {
     expect(source.schemes[0].groups[0].toolNames).toEqual(["read_file", "grep"]);
   });
 
-  it("adds a scheme with a fresh id and removes its bindings", () => {
+  it("adds a scheme with a fresh id and removes schemes without touching bindings", () => {
     const before = configOf();
     const added = addScheme(before, "New");
     expect(added.schemeId.length).toBeGreaterThan(0);
@@ -125,16 +125,17 @@ describe("client draft model", () => {
     expect(before.schemes).toHaveLength(2);
     const removed = removeScheme(added.config, "s1");
     expect(removed.schemes.map((scheme) => scheme.id)).toEqual(["s2", added.schemeId]);
-    expect(removed.presets.default.schemeId).toBeUndefined();
+    expect(removed.schemes).not.toContain(before.schemes[0]);
+    expect(removed.presets).toEqual(before.presets);
   });
 
-  it("links and unlinks a preset to a scheme", () => {
-    const base = configOf();
-    const bound = setPresetScheme(base, "other", "s1");
-    expect(bound.presets.other.schemeId).toBe("s1");
-    expect(bound.presets.other).toEqual({ schemeId: "s1" });
-    const unbound = setPresetScheme(bound, "other", undefined);
-    expect(unbound.presets.other.schemeId).toBeUndefined();
+  it("updates profile bindings separately from the scheme draft", () => {
+    const initial = { default: { schemeId: "s1" } };
+    const bound = updatePresetBindings(initial, "other", "s2");
+    expect(bound).toEqual({ default: { schemeId: "s1" }, other: { schemeId: "s2" } });
+    const unbound = updatePresetBindings(bound, "other", undefined);
+    expect(unbound).toEqual({ default: { schemeId: "s1" } });
+    expect(initial).toEqual({ default: { schemeId: "s1" } });
   });
 
   it("toggles group-level disabled tools", () => {
@@ -272,11 +273,11 @@ describe("client draft model", () => {
   });
 
   it("keeps saved presets accessible if only some are currently loaded", () => {
-    const config = configOf();
     expect(
       presetChoices({
         revision: 1,
-        config,
+        config: configOf(),
+        presetBindings: { other: { schemeId: "s1" } },
         presets: [{ id: "default", title: "Main" }],
         tools: [],
         presetTools: {},
@@ -367,10 +368,6 @@ describe("client draft model", () => {
         },
         { id: "s1", title: "Coding", groups: [] },
       ],
-      presets: {
-        preset: { schemeId: "missing" },
-        other: { schemeId: "s1" },
-      },
     };
     const issues = validateDraft(broken, known);
     const messages = issues.map((issue) => issue.message);
@@ -383,7 +380,6 @@ describe("client draft model", () => {
     expect(messages).toContain('tool "read_file" is already in group "Read"');
     expect(messages).toContain('disabled tool "nope" does not belong to this group');
     expect(messages).toContain("group description is required");
-    expect(messages).toContain('scheme "missing" does not exist');
     const host = validateConfig(broken, known).map((issue) => issue.message);
     for (const message of host) expect(messages).toContain(message);
     expect(messages.length).toBe(host.length);
@@ -418,7 +414,6 @@ describe("client draft model", () => {
     expect(cleaned.schemes[0].groups[1]).toEqual(draft.schemes[0].groups[1]);
     expect(cleaned.schemes[0].groups).toHaveLength(3);
     expect(cleaned.schemes[0].groups.at(-1)?.loading).toBe("off");
-    expect(cleaned.presets).toEqual(draft.presets);
     expect(cleaned.settings).toEqual(draft.settings);
     expect(cleaned.schemes[0].groups[2].toolNames).toEqual(["workflow"]);
     expect(cleaned.schemes[0].groups.length).toBe(3);
@@ -483,7 +478,6 @@ describe("client draft model", () => {
     expect(cleaned.schemes[0].groups[1]).toEqual(draft.schemes[0].groups[1]);
     expect(cleaned.schemes[1]).toEqual(draft.schemes[1]);
     expect(cleaned.schemes[2]).toEqual(draft.schemes[2]);
-    expect(cleaned.presets).toEqual(draft.presets);
     expect(cleaned.settings).toEqual(draft.settings);
   });
 

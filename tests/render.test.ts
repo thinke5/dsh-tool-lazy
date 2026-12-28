@@ -209,4 +209,53 @@ describe("settings page", () => {
     expect(button("清理分组 精简方案 / 文件工具 内的 3 个不可用工具").props.disabled).toBe(true);
     expect(button("清理工具 terminal_open（精简方案 / 文件工具）").props.disabled).toBe(true);
   });
+
+  it("saves preset selection immediately without touching scheme draft or dirty state", async () => {
+    const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
+      if (input.includes("/heat")) return Response.json({ ok: true, entries: [], source: "local" });
+      if (input.includes("/binding")) {
+        return Response.json({
+          ok: true,
+          presetId: "main",
+          schemeId: "s1",
+          presetBindings: { main: { schemeId: "s1" } },
+        });
+      }
+      return Response.json({
+        ok: true,
+        revision: 3,
+        config: draftOf(),
+        presetBindings: {},
+        presets: [{ id: "main", title: "主预设" }],
+        tools: [{ name: "read_file" }],
+        presetTools: {},
+        knownTools: ["read_file"],
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await act(async () => {
+      renderer = create(createElement(App));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const select = renderer!.root.findByProps({ "aria-label": "应用方案 · 主预设" });
+    expect(select.props.value).toBe("");
+    await act(async () => {
+      select.props.onChange({ target: { value: "s1" } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const bindingCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/binding"));
+    expect(bindingCalls).toHaveLength(1);
+    const rawBody = bindingCalls[0]![1]?.body;
+    if (typeof rawBody !== "string") throw new Error("expected string body");
+    const body: unknown = JSON.parse(rawBody);
+    expect(body).toEqual({ presetId: "main", schemeId: "s1", expectedSchemeId: null });
+    // Draft stays clean and bound value is displayed.
+    expect(pageText()).not.toContain("有未保存的修改");
+    expect(renderer!.root.findByProps({ "aria-label": "应用方案 · 主预设" }).props.value).toBe(
+      "s1",
+    );
+  });
 });

@@ -1,8 +1,8 @@
 /**
  * dsh-tool-lazy settings page.
  *
- * The page edits one draft of the Host config: schemes, groups, agent preset
- * links. Save is explicit and revision-checked.
+ * Schemes and general settings edit a draft with explicit save. Agent preset
+ * scheme bindings belong to the current profile and save immediately.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { DragEvent as ReactDragEvent } from "react";
@@ -11,13 +11,20 @@ import {
   fetchHeat,
   fetchSnapshot,
   saveConfig,
+  savePresetBinding,
   suggestGroup,
   suggestScheme,
 } from "./api.js";
 import { missingToolNames } from "../schema.js";
 import type { GeneratedScheme, HeatSourceChoice, Issue, SuggestTool } from "./api.js";
 import type { HeatRange, HeatSummary } from "../heat.js";
-import type { GroupLoading, ToolGroup, ToolLazyConfig, ToolScheme } from "../schema.js";
+import type {
+  GroupLoading,
+  PresetBinding,
+  ToolGroup,
+  ToolLazyConfig,
+  ToolScheme,
+} from "../schema.js";
 import { MAX_DESCRIPTION, MAX_GROUP_TITLE, MAX_SCHEME_TITLE } from "../schema.js";
 import { Settings, PromptSections } from "./Settings.js";
 import { getActiveLocale, promptLocale, subscribeLocale, tr } from "./i18n.js";
@@ -39,7 +46,6 @@ import {
   reorderGroups,
   schemeById,
   schemeStats,
-  setPresetScheme,
   toggleGroupToolDisabled,
   updateGroup,
   updateScheme,
@@ -153,6 +159,11 @@ export function App() {
   const locale = useSyncExternalStore(subscribeLocale, getActiveLocale, getActiveLocale);
   const [snapshot, setSnapshot] = useState<SnapshotData>();
   const [draft, setDraft] = useState<ToolLazyConfig>();
+  const [presetBindings, setPresetBindings] = useState<Record<string, PresetBinding>>({});
+  const [bindingSaving, setBindingSaving] = useState<Record<string, boolean>>({});
+  const [bindingError, setBindingError] = useState<string>();
+  const [bindingNotice, setBindingNotice] = useState<string>();
+  const bindingsVersion = useRef(0);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string>();
@@ -207,6 +218,11 @@ export function App() {
       const loaded = loadDraft(snap);
       setSnapshot(snap);
       setDraft(loaded.draft);
+      setPresetBindings(snap.presetBindings ?? {});
+      bindingsVersion.current++;
+      setBindingError(undefined);
+      setBindingNotice(undefined);
+      setBindingSaving({});
       setRevision(loaded.revision);
       setInvalidLimit(undefined);
       setSaveError(undefined);
@@ -228,7 +244,10 @@ export function App() {
     void load();
   }, [load]);
 
-  const presetOptions = useMemo(() => (snapshot ? presetChoices(snapshot) : []), [snapshot]);
+  const presetOptions = useMemo(
+    () => (snapshot ? presetChoices({ ...snapshot, presetBindings }) : []),
+    [snapshot, presetBindings],
+  );
 
   const toolInfo = useMemo(() => {
     const map = new Map<string, string | undefined>();
@@ -323,6 +342,40 @@ export function App() {
     setEditorNotice(undefined);
     setNotice(undefined);
     setSaveError(undefined);
+  };
+
+  const changeBinding = async (presetId: string, schemeId: string | undefined): Promise<void> => {
+    if (bindingSaving[presetId]) return;
+    const expected = presetBindings[presetId]?.schemeId ?? null;
+    if (expected === (schemeId ?? null)) return;
+    setBindingSaving((prev) => ({ ...prev, [presetId]: true }));
+    setBindingError(undefined);
+    setBindingNotice(undefined);
+    try {
+      const saved = await savePresetBinding(presetId, schemeId, expected);
+      bindingsVersion.current++;
+      setPresetBindings(saved.presetBindings);
+      setBindingNotice(tr("presetSaved"));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        setBindingError(tr("presetConflict"));
+        try {
+          const snap = await fetchSnapshot();
+          setPresetBindings(snap.presetBindings ?? {});
+          setSnapshot((prev) => (prev ? { ...prev, presetBindings: snap.presetBindings } : prev));
+        } catch {
+          // Keep prior bindings when refresh fails.
+        }
+      } else {
+        setBindingError(tr("presetSaveFailed") + ": " + messageOf(error));
+      }
+    } finally {
+      setBindingSaving((prev) => {
+        const next = { ...prev };
+        delete next[presetId];
+        return next;
+      });
+    }
   };
 
   if (snapshot === undefined || draft === undefined) {
@@ -447,6 +500,7 @@ export function App() {
     setSaving(true);
     setSaveError(undefined);
     setNotice(undefined);
+    const bindingVersionBeforeSave = bindingsVersion.current;
     try {
       const saved = await saveConfig(revision, draft);
       setRevision(saved.revision);
@@ -455,7 +509,10 @@ export function App() {
       setNotice({ key: "saved" });
       try {
         const snap = await fetchSnapshot();
-        setSnapshot({ ...snap, ...saved });
+        if (bindingVersionBeforeSave === bindingsVersion.current) {
+          setPresetBindings(snap.presetBindings ?? {});
+          setSnapshot({ ...snap, ...saved });
+        }
       } catch {
         // The saved draft stays usable even when the follow-up refresh fails.
       }
@@ -590,7 +647,7 @@ export function App() {
   const askDeleteScheme = (scheme: ToolScheme): void => {
     const title = scheme.title.trim() || tr("unnamedScheme");
     const bound = presetOptions.filter(
-      (preset) => bindingOf(draft, preset.id).schemeId === scheme.id,
+      (preset) => bindingOf(presetBindings, preset.id).schemeId === scheme.id,
     );
     setConfirmState({
       titleKey: "deleteSchemeTitle",
@@ -810,7 +867,7 @@ export function App() {
     const title = schemeTitleOf(scheme);
     const stats = schemeStats(scheme, knownSet);
     const bound = presetOptions.filter(
-      (preset) => bindingOf(draft, preset.id).schemeId === scheme.id,
+      (preset) => bindingOf(presetBindings, preset.id).schemeId === scheme.id,
     );
     const pct = (value: number): string =>
       stats.total > 0 ? String((value / stats.total) * 100) + "%" : "0%";
@@ -1308,8 +1365,9 @@ export function App() {
   };
 
   const renderPresetCard = (preset: PresetInfo) => {
-    const binding = bindingOf(draft, preset.id);
-    const bound = schemeById(draft, binding.schemeId) !== undefined;
+    const binding = bindingOf(presetBindings, preset.id);
+    const bound = schemeById(snapshot.config, binding.schemeId) !== undefined;
+    const savingThis = bindingSaving[preset.id] === true;
     return (
       <li
         key={preset.id}
@@ -1337,24 +1395,26 @@ export function App() {
             className="tl_select"
             aria-label={tr("presetScheme") + " · " + preset.title}
             value={binding.schemeId ?? ""}
+            disabled={savingThis}
             onChange={(event) => {
               const value = event.target.value;
-              mark(setPresetScheme(draft, preset.id, value.length === 0 ? undefined : value));
+              void changeBinding(preset.id, value.length === 0 ? undefined : value);
             }}
           >
             <option value="">{tr("presetSchemeUnbound")}</option>
             {!bound && binding.schemeId ? (
               <option value={binding.schemeId}>
-                {tr("issueSchemeMissing", { id: binding.schemeId })}
+                {tr("presetSchemeMissingOption", { id: binding.schemeId })}
               </option>
             ) : null}
-            {draft.schemes.map((item) => (
+            {snapshot.config.schemes.map((item) => (
               <option key={item.id} value={item.id}>
                 {schemeTitleOf(item)}
               </option>
             ))}
           </select>
         </label>
+        {savingThis ? <span className="tl_hint">{tr("presetSaving")}</span> : null}
       </li>
     );
   };
@@ -1379,19 +1439,21 @@ export function App() {
           <button type="button" className="tl_btn" disabled={busy} onClick={requestReload}>
             {tr("reload")}
           </button>
-          <button
-            type="button"
-            className="tl_btn tl_primary"
-            disabled={!canSave}
-            onClick={() => void save()}
-          >
-            {saving ? tr("saving") : tr("save")}
-          </button>
         </div>
       </header>
       {loadError ? (
         <div role="alert" className="tl_banner tl_error">
           {tr("loadFailed")}: {loadError}
+        </div>
+      ) : null}
+      {bindingError !== undefined ? (
+        <div role="alert" className="tl_banner tl_error">
+          {bindingError}
+        </div>
+      ) : null}
+      {bindingNotice !== undefined && bindingError === undefined ? (
+        <div role="status" className="tl_hint">
+          {bindingNotice}
         </div>
       ) : null}
       {saveError !== undefined ? (
@@ -1556,7 +1618,7 @@ export function App() {
               <span className="tl_hint">
                 {tr("boundCount", {
                   count: presetOptions.filter((p) =>
-                    schemeById(draft, bindingOf(draft, p.id).schemeId),
+                    schemeById(snapshot.config, bindingOf(presetBindings, p.id).schemeId),
                   ).length,
                   total: presetOptions.length,
                 })}
@@ -1572,15 +1634,46 @@ export function App() {
             <div className="tl_panel_head">
               <div className="tl_panel_title">
                 <h3 id="tl-schemes-title">{tr("schemes")}</h3>
+                <span className="tl_scheme_info" tabIndex={0} aria-label={tr("schemesSharedHint")}>
+                  <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="7"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                    />
+                    <path
+                      d="M8 7.2v4M8 4.6h.01"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span role="tooltip" className="tl_scheme_info_tip">
+                    {tr("schemesSharedHint")}
+                  </span>
+                </span>
                 <span className="tl_hint">
                   {tr("schemesCount", { count: draft.schemes.length })}
                 </span>
               </div>
-              {draft.schemes.length ? (
-                <button type="button" className="tl_btn" onClick={createScheme}>
-                  {tr("newScheme")}
+              <div className="tl_schemes_actions">
+                {draft.schemes.length ? (
+                  <button type="button" className="tl_btn" onClick={createScheme}>
+                    {tr("newScheme")}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="tl_btn tl_primary"
+                  disabled={!canSave}
+                  onClick={() => void save()}
+                >
+                  {saving ? tr("saving") : tr("save")}
                 </button>
-              ) : null}
+              </div>
             </div>
             {draft.schemes.length === 0 ? (
               <div className="tl_empty_state">

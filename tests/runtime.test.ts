@@ -998,6 +998,7 @@ describe("routes", () => {
     expect([...handlers.keys()]).toEqual([
       "/api/tool-lazy/snapshot",
       "/api/tool-lazy/save",
+      "/api/tool-lazy/binding",
       "/api/tool-lazy/suggest",
       "/api/tool-lazy/heat",
     ]);

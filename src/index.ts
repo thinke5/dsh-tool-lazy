@@ -5,6 +5,8 @@
  * open_tool_group discovery tool and mounts the settings HTTP API.
  */
 import { ConfigStore } from "./config.js";
+import { PresetBindingStore } from "./profileConfig.js";
+import { withPresetBindings } from "./schema.js";
 import {
   toolNameUniverseOf,
   type AgentPresetsLike,
@@ -30,6 +32,7 @@ export function apply(ctx: unknown): void {
     throw new Error("dsh-tool-lazy requires agentPresets, agents, tools, and systemPrompt");
   }
   const store = new ConfigStore();
+  const bindingStore = new PresetBindingStore();
   const stats = new LocalStatsStore();
   let currentConfig: ToolLazyConfig = emptyConfig();
   let savedDuringStartup = false;
@@ -52,8 +55,20 @@ export function apply(ctx: unknown): void {
     const handle = { disposed: false };
     const run = async (): Promise<void> => {
       const stored = await store.read();
+      let bindings: Record<string, { schemeId?: string | null }> = {};
+      try {
+        bindings = await bindingStore.read();
+      } catch (error) {
+        const logger = context.get("logger") as
+          | { warn?(format: unknown, ...rest: unknown[]): void }
+          | undefined;
+        logger?.warn?.(
+          "dsh-tool-lazy: preset binding read failed: %s",
+          error instanceof Error ? error.message : String(error),
+        );
+      }
       if (handle.disposed) return;
-      if (!savedDuringStartup) currentConfig = stored.config;
+      if (!savedDuringStartup) currentConfig = withPresetBindings(stored.config, bindings);
       runtime.start();
       runtime.refresh();
       const tools = toolsSource();
@@ -89,6 +104,7 @@ export function apply(ctx: unknown): void {
   const disposeRoutes = registerRoutes({
     ctx: context,
     store,
+    bindingStore,
     stats,
     tools: toolsSource,
     presets: presetsSource,
