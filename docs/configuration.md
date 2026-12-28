@@ -5,7 +5,9 @@
 - **共享方案与通用设置**：`DSH_HOME`（默认 `~/.dsh`）下的 `tool-lazy.json`，所有 profile 共用。用 `DSH_TOOL_LAZY_CONFIG` 可指定完整路径。不兼容旧文件里的 `config.presets`。
 - **Agent 预设绑定（按 profile 生效）**：当前 profile 目录下的原生 `cordis.patch.yml`（默认 `~/.dsh/profiles/<profile>/cordis.patch.yml`，取自 `DSH_PROFILE_DIR` 或 `DSH_HOME` + `DSH_PROFILE`），写在 `id: dsh-tool-lazy` 条目的 `config.presets` 中。选择方案时立即写入，保留文件中的注释、其他插件配置和 `!!js` 表达式。
 
-**设置页意外显示为空时，先检查路径、权限和 JSON，再保存。** 读取失败会返回空配置，保存会覆盖原文件。多个进程不要同时写同一份配置，版本检查不能代替跨进程锁。
+**设置页意外显示为空时，先检查路径、权限和 JSON。** 展示时读取失败会降级为空配置。保存时会重新读取原文件，无法读取或解析时拒绝覆盖。
+
+插件通过配置文件旁的 `.lock` 文件串行化同一路径的写入。锁由系统在进程退出时释放，文件会保留，请勿在运行中删除。多个进程基于同一版本保存共享方案时，只有一个能成功，其他进程需重新加载并合并修改。手动编辑文件或旧版插件不受此锁保护。
 
 ## 配置示例
 

@@ -5,11 +5,12 @@
  * Every other entry, comment, and YAML node (including `!!js` expressions) is
  * preserved through YAML Document nodes instead of evaluating the file.
  */
-import { readFile, rename, rm, writeFile, mkdir } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { isMap, isSeq, parseDocument } from "yaml";
+import { withConfigLock } from "./configLock.js";
 import type { PresetBinding } from "./schema.js";
 import { normalizeBindings } from "./schema.js";
 
@@ -95,7 +96,6 @@ function readBindingsFromDoc(doc: ReturnType<typeof parseDocument>): Record<stri
 
 export class PresetBindingStore {
   readonly filePath: string;
-  private static readonly chains = new Map<string, Promise<unknown>>();
 
   constructor(options: PresetBindingStoreOptions = {}) {
     if (options.filePath) this.filePath = options.filePath;
@@ -153,7 +153,7 @@ export class PresetBindingStore {
     if (targetScheme !== undefined && targetScheme.length > 80)
       throw new Error("schemeId is too long");
 
-    const run = async () => {
+    return withConfigLock(this.filePath, async () => {
       const doc = await this.loadDoc();
       const current = readBindingsFromDoc(doc);
       const currentScheme = current[id]?.schemeId ?? null;
@@ -218,7 +218,6 @@ export class PresetBindingStore {
       }
 
       const nextText = String(doc);
-      await mkdir(dirname(this.filePath), { recursive: true });
       const tmp = `${this.filePath}.${randomBytes(6).toString("hex")}.tmp`;
       try {
         await writeFile(tmp, nextText, "utf8");
@@ -231,17 +230,7 @@ export class PresetBindingStore {
       if (targetScheme === undefined) delete nextBindings[id];
       else nextBindings[id] = { schemeId: targetScheme };
       return { ok: true as const, bindings: nextBindings };
-    };
-
-    const key = resolve(this.filePath);
-    const prev = PresetBindingStore.chains.get(key) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(run);
-    PresetBindingStore.chains.set(key, next);
-    try {
-      return await next;
-    } finally {
-      if (PresetBindingStore.chains.get(key) === next) PresetBindingStore.chains.delete(key);
-    }
+    });
   }
 }
 

@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,6 +78,23 @@ describe("ConfigStore", () => {
     expect(results).toContainEqual({ ok: false, conflict: true, revision: 1 });
   });
 
+  it("allows only one process to commit a shared revision", async () => {
+    const path = join(dir, "config.json");
+    const results = await Promise.all(
+      ["A", "B"].map(async (id) => {
+        const { stdout } = await promisify(execFile)(process.execPath, [
+          "tests/fixtures/config-writer.mjs",
+          path,
+          id,
+        ]);
+        return JSON.parse(stdout) as Awaited<ReturnType<ConfigStore["save"]>>;
+      }),
+    );
+    expect(results).toContainEqual({ ok: false, conflict: true, revision: 1 });
+    const stored = await new ConfigStore(path).read();
+    expect(results).toContainEqual({ ok: true, ...stored });
+  });
+
   it("reads normalized config from a hand-edited file", async () => {
     const path = join(dir, "config.json");
     await writeFile(
@@ -88,6 +107,13 @@ describe("ConfigStore", () => {
     const stored = await new ConfigStore(path).read();
     expect(stored.revision).toBe(3);
     expect(stored.config.schemes[0].groups[0].toolNames).toEqual(["a"]);
+  });
+
+  it("does not treat a broken revision as a fresh file on save", async () => {
+    const path = join(dir, "config.json");
+    await writeFile(path, "{not json");
+    await expect(new ConfigStore(path).save(0, sample())).rejects.toThrow();
+    expect(await readFile(path, "utf8")).toBe("{not json");
   });
 
   it("starts from empty config when the file is corrupt", async () => {

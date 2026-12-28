@@ -4,10 +4,11 @@
  * Stored as JSON under DSH_HOME (overridable for tests) with atomic writes and
  * a monotonically increasing revision for optimistic concurrency.
  */
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
+import { withConfigLock } from "./configLock.js";
 import { emptyConfig, normalizeConfig, type ToolLazyConfig } from "./schema.js";
 
 export interface StoredConfig {
@@ -40,29 +41,42 @@ export function defaultStatsPath(): string {
 }
 
 export class ConfigStore {
-  constructor(private readonly filePath: string = defaultConfigPath()) {}
+  private readonly filePath: string;
 
-  // 同一进程内，对同一路径的读取、版本比较与替换必须串行。
-  private static readonly writes = new Map<string, Promise<void>>();
+  constructor(filePath = defaultConfigPath()) {
+    this.filePath = filePath;
+  }
 
-  async read(): Promise<StoredConfig> {
+  async read(mode: "display" | "write" = "display"): Promise<StoredConfig> {
     try {
       const raw = await readFile(this.filePath, "utf8");
       const parsed: unknown = JSON.parse(raw);
       if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
         const record = parsed as Record<string, unknown>;
+        if (
+          mode === "write" &&
+          record.revision !== undefined &&
+          (typeof record.revision !== "number" ||
+            !Number.isSafeInteger(record.revision) ||
+            record.revision < 0 ||
+            record.revision === Number.MAX_SAFE_INTEGER)
+        ) {
+          throw new Error("invalid configuration revision");
+        }
         const revision =
           typeof record.revision === "number" && Number.isFinite(record.revision)
             ? Math.max(0, Math.floor(record.revision))
             : 0;
         return { revision, config: normalizeConfig(record.config ?? record) };
       }
-      return { revision: 0, config: emptyConfig() };
+      throw new Error("invalid configuration file");
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-        return { revision: 0, config: emptyConfig() };
-      }
-      // Unreadable or corrupt file: start clean but do not overwrite until save.
+      // 展示时沿用空配置降级；写入时只有文件不存在才允许从零开始。
+      if (
+        mode === "write" &&
+        !(error instanceof Error && "code" in error && error.code === "ENOENT")
+      )
+        throw error;
       return { revision: 0, config: emptyConfig() };
     }
   }
@@ -78,8 +92,8 @@ export class ConfigStore {
     | { ok: true; revision: number; config: ToolLazyConfig }
     | { ok: false; conflict: true; revision: number }
   > {
-    const run = async () => {
-      const current = await this.read();
+    return withConfigLock(this.filePath, async () => {
+      const current = await this.read("write");
       if (current.revision !== expectedRevision) {
         return { ok: false as const, conflict: true as const, revision: current.revision };
       }
@@ -87,7 +101,6 @@ export class ConfigStore {
       const nextRevision = current.revision + 1;
       const payload =
         JSON.stringify({ revision: nextRevision, config: normalized }, null, 2) + "\n";
-      await mkdir(dirname(this.filePath), { recursive: true });
       const tmp = `${this.filePath}.${randomBytes(6).toString("hex")}.tmp`;
       try {
         await writeFile(tmp, payload, "utf8");
@@ -97,19 +110,6 @@ export class ConfigStore {
         throw error;
       }
       return { ok: true as const, revision: nextRevision, config: normalized };
-    };
-    const path = resolve(this.filePath);
-    const previous = ConfigStore.writes.get(path) ?? Promise.resolve();
-    const next = previous.then(run);
-    const tail = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    ConfigStore.writes.set(path, tail);
-    try {
-      return await next;
-    } finally {
-      if (ConfigStore.writes.get(path) === tail) ConfigStore.writes.delete(path);
-    }
+    });
   }
 }
