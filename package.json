@@ -54,7 +54,7 @@
     "test:watch": "vp test",
     "check": "vp check && vp test run && vp pack",
     "watch": "vp pack --watch",
-    "release:patch": "pnpm version patch --git-tag-version --no-git-checks && git push --follow-tags"
+    "release:patch": "pnpm version patch --no-git-checks && git push --follow-tags"
   },
   "dependencies": {
     "yaml": "^2.9.1"
