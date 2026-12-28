@@ -748,6 +748,87 @@ describe("ToolLazyRuntime", () => {
     runtime.dispose();
   });
 
+  it("同一会话按已提交事件恢复 SDK 分组，压缩关闭后撤回，其他会话独立", async () => {
+    const header =
+      "## Writing code for run_code\n\n```ts\ndeclare function inspect(...values: unknown[]): void;\n```";
+    function block(name: string) {
+      const ref = name.includes("-") ? `["${name}"]` : "." + name;
+      return (
+        "Available `run_code` tool `" +
+        name +
+        "`:\n\nDescription\n```ts\ntools" +
+        ref +
+        ": (args: {}) => Promise<void>\n```"
+      );
+    }
+    const make = (...names: string[]) => [header, ...names.map(block)].join("\n\n");
+    const tools = makeFakeTools();
+    let names = ["shell"];
+    tools.selectBaseRoot = () => ({
+      getAll: () => [],
+      bindings: () => names.map((name) => ({ name })),
+    });
+    const base = config();
+    base.settings = { keepAfterCompaction: 0 };
+    const { ctx, state } = makeContext(base, tools, {});
+    const runtime = new ToolLazyRuntime({
+      ctx,
+      presets: () => ({ composedPreset: () => "standard" }),
+      tools: () => tools,
+      config: () => state.config,
+    });
+    runtime.start();
+    try {
+      const agent = makeAgent("inc");
+      const session = agent.session;
+      state.emit("agent/created", agent);
+      const run = async (owner: AgentLike) => {
+        const input = {
+          sections: [{ name: "tools:sdk", order: 5000, interpolate: false, text: make(...names) }],
+        };
+        const context = { agent: owner, session: owner.session, toolStep: { agent: owner } };
+        const result = (await runtime.onSystemPromptAssemble(
+          input,
+          context,
+          async () => input,
+        )) as { sections: Array<{ name: string; text: string; order: number; retire?: boolean }> };
+        return result.sections;
+      };
+      const emit = (type: string, data: unknown) =>
+        state.emit("session/event", session, session.append(type, data));
+      const commit = (sections: Awaited<ReturnType<typeof run>>) =>
+        emit("system/message", {
+          message: {
+            source: {
+              sections: sections.map(({ name, order }) => ({ name, order, state: "active" })),
+            },
+          },
+        });
+      const first = await run(agent);
+      expect(first).toHaveLength(2);
+      commit(first);
+      base.settings.incrementalSdk = false;
+      const other = makeAgent("native");
+      state.emit("agent/created", other);
+      expect(await run(other)).toHaveLength(1);
+      runtime.openGroup(agent, "Files");
+      emit("tool/ptc-dispatch", { name: "open_tool_group", arguments: { group: "Files" } });
+      names = ["shell", "read_file"];
+      const open = await run(agent);
+      expect(open[0]).toEqual(first[0]);
+      expect(open.find((s) => s.text === block("read_file"))).toBeDefined();
+      commit(open);
+      state.emit("agent/disposed", agent);
+      state.emit("agent/created", agent);
+      expect(await run(agent)).toEqual(open);
+      emit("compaction/end", {});
+      names = ["shell"];
+      expect((await run(agent)).filter((s) => s.retire)).toHaveLength(1);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
   it("retires a mapped prompt section while its group is hidden", async () => {
     const tools = makeFakeTools({
       definitions: [{ name: "cua_run_code", description: "Use CUA" }],

@@ -126,6 +126,21 @@ export interface ContextLike {
   [key: string]: unknown;
 }
 
+/** 只取模型步骤的实际 PTC 绑定，不用注册名全集代替声明。 */
+export function sdkBindingNames(
+  tools: ToolRuntimeLike | undefined,
+  agent: AgentLike,
+  step: unknown,
+): string[] | undefined {
+  if (!tools || plainRecord(step)?.agent !== agent) return;
+  try {
+    const root = tools.selectBaseRoot?.(agent) ?? tools.selectRoot?.(agent);
+    return root?.bindings?.(agent, step).map((tool) => tool.name);
+  } catch {
+    return undefined;
+  }
+}
+
 export function toolSchemasOf(
   tools: ToolRuntimeLike | undefined,
   scope: unknown,

@@ -99,6 +99,57 @@ afterEach(() => {
 });
 
 describe("settings page", () => {
+  it("全局设置在方案后常显，说明可聚焦、悬停及按 Escape 关闭", async () => {
+    const draft = draftOf();
+    draft.settings.incrementalSdk = false;
+    await loadPage(draft);
+    const root = renderer!.root;
+    const panel = root.findByProps({ className: "tl_panel tl_settings" });
+    expect(panel.type).toBe("section");
+    expect(pageText().indexOf("全局设置")).toBeGreaterThan(pageText().indexOf("精简方案"));
+    expect(panel.findAllByProps({ role: "tooltip" })).toHaveLength(3);
+    const model = panel.findByProps({ className: "tl_model_row" });
+    const header = model.findByProps({ className: "tl_model_header" });
+    const controls = model.findByProps({ className: "tl_model_controls" });
+    expect(model.children[0]).toBe(header);
+    expect(header.findByProps({ id: model.props["aria-labelledby"] }).children).toEqual([
+      "AI 模型",
+    ]);
+    expect(header.findByProps({ className: "tl_btn tl_small" }).children).toEqual(["恢复宿主模型"]);
+    expect(controls.findAllByType("input")).toHaveLength(3);
+    const events = new EventTarget();
+    vi.stubGlobal("document", events);
+    const help = button("工具声明增量加载说明");
+    const tip = () => panel.findByProps({ role: "tooltip", id: help.props["aria-controls"] });
+    expect(tip().props.hidden).toBe(true);
+    await act(async () => help.parent!.props.onMouseEnter());
+    expect(tip().props.hidden).toBe(false);
+    await act(async () => help.parent!.props.onMouseLeave());
+    expect(tip().props.hidden).toBe(true);
+    await act(async () => help.props.onFocus());
+    expect(help.props["aria-expanded"]).toBe(true);
+    await act(async () => {
+      events.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+    });
+    expect(tip().props.hidden).toBe(true);
+    expect(panel.findByProps({ role: "switch" }).props.checked).toBe(false);
+  });
+
+  it("提供默认开启的增量开关，切换不影响其他设置", async () => {
+    const draft = draftOf();
+    draft.settings.keepAfterCompaction = 2;
+    await loadPage(draft);
+    const toggle = () => renderer!.root.findByProps({ role: "switch" });
+    expect(toggle().props.type).toBe("checkbox");
+    expect(toggle().props.checked).toBe(true);
+    expect(pageText()).toContain("仅对新会话生效");
+    for (const checked of [false, true]) {
+      await act(async () => toggle().props.onChange({ target: { checked } }));
+      expect(toggle().props.checked).toBe(checked);
+      expect(renderer!.root.findByProps({ inputMode: "numeric" }).props.value).toBe(2);
+    }
+  });
+
   it("renders loaded schemes and the unavailable-tool warning", async () => {
     await loadPage();
     const page = pageText();

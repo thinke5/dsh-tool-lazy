@@ -1604,13 +1604,6 @@ export function App() {
         </section>
       ) : null}
       <fieldset className="tl_workspace" disabled={busy}>
-        <Settings
-          draft={draft}
-          defaults={snapshot.generation}
-          invalidLimit={invalidLimit}
-          onInvalidLimit={setInvalidLimit}
-          onChange={mark}
-        />
         <div className="tl_layout">
           <aside className="tl_panel tl_presets_panel" aria-labelledby="tl-presets-title">
             <div className="tl_panel_head">
@@ -1687,6 +1680,13 @@ export function App() {
             )}
           </main>
         </div>
+        <Settings
+          draft={draft}
+          defaults={snapshot.generation}
+          invalidLimit={invalidLimit}
+          onInvalidLimit={setInvalidLimit}
+          onChange={mark}
+        />
       </fieldset>
       <details className="tl_panel tl_heat_panel">
         <summary>

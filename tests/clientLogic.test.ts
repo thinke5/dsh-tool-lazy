@@ -238,6 +238,22 @@ describe("client draft model", () => {
     expect(base.settings).toEqual({});
   });
 
+  it("忽略无效增量标志，修改保留数量不覆盖明确的开关状态", () => {
+    const base = configOf();
+    for (const value of [undefined, "true", "false", 1, null]) {
+      expect(normalizeConfig({ ...base, settings: { incrementalSdk: value } }).settings).toEqual(
+        {},
+      );
+    }
+    for (const incrementalSdk of [true, false]) {
+      base.settings.incrementalSdk = incrementalSdk;
+      expect(normalizeConfig(updateRetention(base, "2")).settings).toEqual({
+        incrementalSdk,
+        keepAfterCompaction: 2,
+      });
+    }
+  });
+
   it("round-trips model overrides without changing other settings or bindings", () => {
     const base = updateRetention(configOf(), "0")!;
     const a = updateGeneration(base, "provider", " host ");

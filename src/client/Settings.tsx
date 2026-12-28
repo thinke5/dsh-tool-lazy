@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { defaultPromptSectionsFor, MAX_PROMPT_SECTION_NAME } from "../schema.js";
 import type { ToolGroup, ToolLazyConfig } from "../schema.js";
 import { tr } from "./i18n.js";
@@ -13,6 +13,49 @@ interface SettingsProps {
   onChange: (next: ToolLazyConfig) => void;
 }
 
+function SettingHelp({ id, label, text }: { id: string; label: string; text: string }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("keydown", dismiss);
+    return () => document.removeEventListener("keydown", dismiss);
+  }, [open]);
+
+  return (
+    <span
+      className="tl_setting_help"
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+    >
+      <button
+        type="button"
+        aria-label={tr("settingHelp", { label })}
+        aria-controls={id}
+        aria-expanded={open}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onClick={() => setOpen(true)}
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" strokeWidth="1.4" />
+          <path
+            d="M8 7.2v4M8 4.6h.01"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+        </svg>
+      </button>
+      <span id={id} className="tl_setting_tip" role="tooltip" hidden={!open}>
+        {text}
+      </span>
+    </span>
+  );
+}
+
 export function Settings({
   draft,
   defaults,
@@ -23,57 +66,79 @@ export function Settings({
   const id = useId();
   const { generation, keepAfterCompaction: limit } = draft.settings;
   const host = defaults?.default;
-  const override = generation?.provider && generation.model ? generation : undefined;
-  const selected = override ?? host;
-  const incomplete = generation !== undefined && !override;
-  const summary = selected ? `${selected.provider} / ${selected.model}` : tr("generationModel");
+  const incomplete = generation !== undefined && !(generation.provider && generation.model);
   const fields = [
     ["provider", 120],
     ["model", 160],
     ["reasoningEffort", 80],
   ] as const;
   return (
-    <details className="tl_panel tl_settings">
-      <summary>
-        {tr("settingsTitle")}{" "}
-        <span className="tl_hint">
-          {summary} ·{" "}
-          {invalidLimit !== undefined
-            ? tr("invalidLimit")
-            : limit === undefined
-              ? tr("keepAll")
-              : tr("keepCount", { count: limit })}
-        </span>
-      </summary>
+    <section className="tl_panel tl_settings" aria-labelledby={id + "-title"}>
+      <div className="tl_panel_head">
+        <h3 id={id + "-title"}>{tr("settingsTitle")}</h3>
+      </div>
       <div className="tl_panel_body">
-        <div className="tl_settings_grid">
-          {fields.map(([field, max]) => (
-            <label key={field} className="tl_field">
-              <span>{tr(field)}</span>
-              <input
-                className="tl_input"
-                value={generation?.[field] ?? ""}
-                maxLength={max}
-                spellCheck={false}
-                placeholder={
-                  field === "reasoningEffort"
-                    ? tr("optional")
-                    : (host?.[field] ?? tr("hostDefault"))
-                }
-                aria-describedby={id + "-model"}
-                onChange={(event) => onChange(updateGeneration(draft, field, event.target.value))}
-              />
-            </label>
-          ))}
-          <label className="tl_field">
-            <span>{tr("keepLabel")}</span>
+        <div className="tl_model_row" role="group" aria-labelledby={id + "-ai"}>
+          <div className="tl_model_header">
+            <div className="tl_setting_caption">
+              <span id={id + "-ai"}>{tr("aiModel")}</span>
+              <SettingHelp id={id + "-model"} label={tr("aiModel")} text={tr("modelHint")} />
+            </div>
+            <button
+              type="button"
+              className="tl_btn tl_small"
+              disabled={!generation}
+              onClick={() => {
+                const settings = { ...draft.settings };
+                delete settings.generation;
+                onChange({ ...draft, settings });
+              }}
+            >
+              {tr("resetModel")}
+            </button>
+          </div>
+          <div className="tl_model_controls">
+            {fields.map(([field, max]) => (
+              <label key={field} className="tl_model_field">
+                <span>{tr(field)}</span>
+                <input
+                  className="tl_input"
+                  value={generation?.[field] ?? ""}
+                  maxLength={max}
+                  spellCheck={false}
+                  placeholder={
+                    field === "reasoningEffort"
+                      ? tr("optional")
+                      : (host?.[field] ?? tr("hostDefault"))
+                  }
+                  aria-describedby={incomplete ? `${id}-model ${id}-warning` : id + "-model"}
+                  onChange={(event) => onChange(updateGeneration(draft, field, event.target.value))}
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+        {incomplete ? (
+          <strong id={id + "-warning"} role="status" className="tl_warn_text">
+            {tr("incompleteModel")}
+          </strong>
+        ) : null}
+        <div className="tl_context_row">
+          <div className="tl_retention">
+            <div className="tl_setting_caption">
+              <label htmlFor={id + "-count"}>{tr("keepLabel")}</label>
+              <SettingHelp id={id + "-limit"} label={tr("keepLabel")} text={tr("keepHint")} />
+            </div>
             <input
+              id={id + "-count"}
               className="tl_input"
               inputMode="numeric"
               placeholder={tr("keepAll")}
               value={invalidLimit ?? limit ?? ""}
               aria-invalid={invalidLimit !== undefined}
-              aria-describedby={id + "-limit"}
+              aria-describedby={
+                invalidLimit !== undefined ? `${id}-limit ${id}-error` : id + "-limit"
+              }
               onChange={(event) => {
                 const raw = event.target.value;
                 const next = updateRetention(draft, raw);
@@ -81,40 +146,36 @@ export function Settings({
                 if (next) onChange(next);
               }}
             />
-          </label>
-        </div>
-        <div className="tl_settings_help">
-          <div id={id + "-model"} className="tl_hint">
-            {tr("modelHint")}{" "}
-            {incomplete ? (
-              <strong role="status" className="tl_warn_text">
-                {tr("incompleteModel")}
-              </strong>
-            ) : null}
           </div>
-          <div id={id + "-limit"} className="tl_hint">
-            {invalidLimit !== undefined ? (
-              <strong role="alert" className="tl_editor_error">
-                {tr("invalidLimit")}{" "}
-              </strong>
-            ) : null}
-            {tr("keepHint")}
+          <div className="tl_setting_caption">
+            <label className="tl_field tl_inline tl_sdk_toggle" htmlFor={id + "-sdk"}>
+              <input
+                type="checkbox"
+                id={id + "-sdk"}
+                role="switch"
+                aria-describedby={id + "-sdk-help"}
+                checked={draft.settings.incrementalSdk !== false}
+                onChange={(event) => {
+                  const settings = { ...draft.settings, incrementalSdk: event.target.checked };
+                  onChange({ ...draft, settings });
+                }}
+              />
+              <span>{tr("incrementalSdk")}</span>
+            </label>
+            <SettingHelp
+              id={id + "-sdk-help"}
+              label={tr("incrementalSdk")}
+              text={tr("incrementalSdkHint")}
+            />
           </div>
-          <button
-            type="button"
-            className="tl_btn tl_small"
-            disabled={!generation}
-            onClick={() => {
-              const settings = { ...draft.settings };
-              delete settings.generation;
-              onChange({ ...draft, settings });
-            }}
-          >
-            {tr("resetModel")}
-          </button>
         </div>
+        {invalidLimit !== undefined ? (
+          <strong id={id + "-error"} role="alert" className="tl_editor_error">
+            {tr("invalidLimit")}
+          </strong>
+        ) : null}
       </div>
-    </details>
+    </section>
   );
 }
 

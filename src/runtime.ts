@@ -8,6 +8,7 @@
  *  - inject/update the catalog of currently registered groups before each model step;
  *  - count successful tool calls for the local heat fallback.
  */
+import { IncrementalSdk } from "./incrementalSdk.js";
 import {
   catalogEntriesFromGroups,
   disabledToolNames,
@@ -29,6 +30,7 @@ import {
 } from "./catalog.js";
 import {
   presetIdOfAgent,
+  sdkBindingNames,
   toolNameUniverseOf,
   type AgentLike,
   type AgentPresetsLike,
@@ -46,6 +48,7 @@ const PROBE_SESSION_ID = "dsh-tool-lazy-probe-internal-v1";
 
 interface AgentState {
   agent: AgentLike;
+  sdk: IncrementalSdk;
   presetId?: string;
   hidden: Set<string>;
   opened: Set<string>;
@@ -205,6 +208,7 @@ export class ToolLazyRuntime {
     const sessionId = agent.session?.id ?? agent.id;
     const state: AgentState = {
       agent,
+      sdk: new IncrementalSdk(this.options.config().settings.incrementalSdk !== false),
       hidden: new Set(),
       opened: new Set(),
       pendingCalls: new Map(),
@@ -232,13 +236,17 @@ export class ToolLazyRuntime {
 
   private restoreOpened(state: AgentState): void {
     const session = state.agent.session;
-    if (!session?.eventAt) return;
-    const end = session.seq ?? 0;
+    if (!session?.eventAt || typeof session.seq !== "number") {
+      state.sdk.disable();
+      return;
+    }
+    const end = session.seq;
     const presetId = this.presetIdFor(state.agent);
     if (presetId !== undefined) state.presetId = presetId;
     for (let i = 0; i < end; i++) {
       const event = session.eventAt(i);
       if (event) this.consumeEvent(state, event);
+      else state.sdk.disable();
     }
   }
 
@@ -378,6 +386,7 @@ export class ToolLazyRuntime {
 
   /** 回放和实时事件使用相同的状态转换；只有实时事件会触发记账和刷新。 */
   private consumeEvent(state: AgentState, event: SessionEventLike): string | undefined {
+    state.sdk.consume(event);
     const data = asRecord(event.data);
     if (event.type === "compaction/end") {
       if (data?.error === undefined) this.compact(state);
@@ -531,9 +540,21 @@ export class ToolLazyRuntime {
       state.opened,
       this.collectRegisteredTools(state.agent),
     );
-    if (hidden.size === 0) return result;
-    let changed = false;
-    const sections = record.sections.map((section) => {
+    const current = state;
+    const split =
+      scope?.session === current.agent.session && scope?.toolStep !== undefined
+        ? current.sdk.assemble(
+            record.sections,
+            policy,
+            current.opened,
+            () => sdkBindingNames(this.options.tools(), current.agent, scope.toolStep),
+            this.options.onNotice,
+          )
+        : record.sections;
+    if (hidden.size === 0)
+      return split === record.sections ? result : { ...record, sections: split };
+    let changed = split !== record.sections;
+    const sections = split.map((section: unknown) => {
       const entry = asRecord(section);
       if (entry === undefined || typeof entry.name !== "string") return section;
       if (!hidden.has(entry.name) || entry.retire === true) return section;

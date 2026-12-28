@@ -42,6 +42,7 @@ export interface GenerationSettings {
 
 export interface ToolLazySettings {
   generation?: GenerationSettings;
+  incrementalSdk?: boolean;
   /** Keep opened groups after compaction. Empty/omitted keeps all opened groups. */
   keepAfterCompaction?: number;
 }
@@ -266,6 +267,7 @@ function normalizeSettings(value: unknown): ToolLazySettings {
   const record = asRecord(value);
   if (record === undefined) return {};
   const out: ToolLazySettings = {};
+  if (typeof record.incrementalSdk === "boolean") out.incrementalSdk = record.incrementalSdk;
   const generation = asRecord(record.generation);
   if (generation !== undefined) {
     const provider = trimmed(generation.provider, 120);
