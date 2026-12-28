@@ -1,0 +1,176 @@
+.tl_panel.tl_settings {
+  overflow: visible;
+}
+.tl_model_row {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.tl_model_header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+/* 只滚动编辑控件，避免裁掉模型说明和键盘焦点。 */
+.tl_model_controls {
+  display: flex;
+  min-width: 0;
+  gap: clamp(8px, 1.3cqi, 16px);
+  align-items: center;
+  overflow-x: auto;
+  padding: 4px;
+  margin: -4px;
+  scrollbar-width: thin;
+}
+.tl_model_field {
+  flex: 1 0 auto;
+  white-space: nowrap;
+}
+.tl_model_field .tl_input {
+  flex: 1;
+  width: 0;
+  min-width: 8em;
+}
+.tl_model_field:nth-child(2) {
+  flex-grow: 1.5;
+}
+.tl_model_field:nth-child(2) .tl_input {
+  min-width: 10em;
+}
+.tl_model_field:nth-child(3) .tl_input {
+  min-width: 6em;
+}
+.tl_model_field,
+.tl_setting_caption,
+.tl_retention,
+.tl_context_row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.tl_model_field,
+.tl_retention {
+  gap: 8px;
+}
+.tl_model_field > span {
+  flex-shrink: 0;
+  color: var(--tl-muted);
+}
+.tl_settings .tl_input,
+.tl_model_row .tl_btn {
+  min-height: 32px;
+}
+.tl_context_row {
+  flex-wrap: wrap;
+  gap: 4px 32px;
+  border-top: 1px solid var(--tl-line-soft);
+  padding-top: 8px;
+}
+.tl_retention .tl_input {
+  width: 9em;
+}
+.tl_setting_caption {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+}
+.tl_setting_help {
+  display: inline-flex;
+  flex: none;
+}
+.tl_setting_help button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 32px;
+  padding: 0;
+  background: transparent;
+  color: var(--tl-muted);
+  border: none;
+  border-radius: var(--tl-radius-small);
+  cursor: help;
+}
+.tl_setting_help button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--tl-accent);
+  background: var(--tl-accent-soft);
+}
+.tl_setting_tip {
+  position: absolute;
+  z-index: 20;
+  bottom: 100%;
+  inset-inline-start: 0;
+  width: min(300px, 100cqi - 32px);
+  padding: 8px 10px;
+  border: 1px solid var(--tl-line);
+  border-radius: 7px;
+  background: var(--tl-popover);
+  color: var(--tl-text);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 18%);
+  font-size: var(--tl-text-body);
+  line-height: 1.5;
+}
+.tl_context_row > .tl_setting_caption .tl_setting_tip {
+  inset-inline: auto 0;
+}
+.tl_settings .tl_sdk_toggle {
+  min-height: 32px;
+  cursor: pointer;
+  color: inherit;
+  font-size: inherit;
+}
+.tl_sdk_toggle input[role="switch"] {
+  appearance: none;
+  display: inline-grid;
+  flex: none;
+  align-items: center;
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #747b86;
+  cursor: pointer;
+}
+.tl_sdk_toggle input::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+}
+.tl_sdk_toggle input:checked {
+  background: var(--tl-fill);
+}
+.tl_sdk_toggle input:checked::before {
+  justify-self: end;
+}
+@media (forced-colors: active) {
+  .tl_sdk_toggle input[role="switch"] {
+    border: 1px solid ButtonText;
+    padding: 1px;
+  }
+  .tl_sdk_toggle input::before {
+    background: ButtonText;
+  }
+}
+
+@container tl-page (max-width: 640px) {
+  .tl_context_row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .tl_context_row > .tl_setting_caption .tl_setting_tip {
+    inset-inline: 0 auto;
+  }
+}
+@container tl-page (max-width: 380px) {
+  .tl_retention {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .tl_retention .tl_input {
+    width: 100%;
+  }
+}

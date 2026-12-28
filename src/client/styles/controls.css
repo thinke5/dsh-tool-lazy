@@ -1,0 +1,153 @@
+.tl_field,
+.tl_select,
+.tl_input {
+  min-width: 0;
+}
+.tl_field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tl_field.tl_inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  color: var(--tl-muted);
+  font-size: var(--tl-text-secondary);
+}
+
+/* 按钮 */
+.tl_btn,
+.tl_icon_btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: inherit;
+  cursor: pointer;
+}
+.tl_btn {
+  border: 1px solid var(--tl-line);
+  border-radius: var(--tl-radius-control);
+  background: var(--tl-bg);
+  color: inherit;
+  padding: 6px 10px;
+  font-size: var(--tl-text-body);
+  line-height: 18px;
+  white-space: nowrap;
+  &:where(:hover:not(:disabled)) {
+    background: var(--tl-bg-strong);
+    border-color: var(--tl-muted);
+  }
+  &.tl_primary:where(:hover:not(:disabled)) {
+    filter: brightness(1.1);
+  }
+  &:active:not(:disabled) {
+    filter: brightness(0.94);
+  }
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  &.tl_primary {
+    background: var(--tl-fill);
+    border-color: var(--tl-fill);
+    color: #fff;
+  }
+  &.tl_accent {
+    background: var(--tl-accent-soft);
+    border-color: color-mix(in srgb, var(--tl-accent) 45%, var(--tl-line));
+    color: var(--tl-accent);
+  }
+  &.tl_danger {
+    color: var(--tl-danger);
+  }
+  &.tl_small {
+    padding: 3px 8px;
+  }
+  &.tl_danger_fill {
+    background: #b7332d;
+    border-color: #b7332d;
+  }
+}
+.tl_text_btn {
+  font: inherit;
+  font-size: var(--tl-text-body);
+  min-height: 26px;
+  cursor: pointer;
+  background: transparent;
+  padding: 0 2px;
+  border: 0;
+  color: var(--tl-accent);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.tl_text_btn:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tl_icon_btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--tl-radius-small);
+  background: transparent;
+  color: var(--tl-muted);
+}
+.tl_icon_btn:hover {
+  background: var(--tl-bg-strong);
+  color: inherit;
+}
+
+/* 输入控件 */
+.tl_select,
+.tl_input {
+  border: 1px solid var(--tl-line);
+  border-radius: 7px;
+  background: var(--tl-surface);
+  color: inherit;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: var(--tl-text-body);
+}
+.tl_select {
+  cursor: pointer;
+  max-width: 100%;
+}
+.tl_select.tl_compact {
+  padding: 3px 6px;
+  min-height: 28px;
+}
+.tl_input {
+  width: 100%;
+}
+.tl_input:focus,
+.tl_select:focus {
+  outline: none;
+  border-color: var(--tl-accent);
+  box-shadow: 0 0 0 2px var(--tl-accent-soft);
+}
+.tl_invalid,
+.tl_input.tl_invalid {
+  border-color: var(--tl-danger);
+  box-shadow: 0 0 0 2px var(--tl-danger-soft);
+}
+.tl_invalid::placeholder {
+  color: var(--tl-danger);
+}
+
+@media (pointer: coarse) {
+  .tl_root
+    :is(
+      .tl_btn,
+      .tl_select,
+      .tl_input,
+      .tl_icon_btn,
+      .tl_text_btn,
+      button.tl_group_chip,
+      .tl_filter
+    ) {
+    min-height: 40px;
+  }
+}
